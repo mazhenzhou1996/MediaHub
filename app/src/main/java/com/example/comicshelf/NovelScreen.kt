@@ -1,0 +1,775 @@
+package com.example.comicshelf
+
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.draw.clip
+import kotlin.math.abs
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NovelSection(
+    folderUri: Uri?,
+    onPickFolder: () -> Unit,
+    onMenu: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences(PREFS_NAME, 0) }
+    var novels by remember { mutableStateOf(LibraryCache.loadMedia(context, "novels")) }
+    var loading by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var scanToken by remember { mutableStateOf(0) }
+    val tagsByItem = remember { mutableStateMapOf<String, List<String>>() }
+    val authorByItem = remember { mutableStateMapOf<String, String>() }
+    val viewsByItem = remember { mutableStateMapOf<String, Int>() }
+    val scope = rememberCoroutineScope()
+    var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var readingKey by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun tagsFor(item: MediaItem): List<String> = tagsByItem[item.key].orEmpty()
+
+    fun authorFor(item: MediaItem): String = authorByItem[item.key].orEmpty()
+
+    fun viewsFor(item: MediaItem): Int = viewsByItem[item.key] ?: 0
+
+    fun updateTags(item: MediaItem, tags: List<String>) {
+        val cleaned = tags.map(String::trim).filter { it.isNotEmpty() }.distinct()
+        tagsByItem[item.key] = cleaned
+        writeTags(prefs, item.uri, cleaned)
+        val author = authorByItem[item.key].orEmpty()
+        scope.launch(Dispatchers.IO) {
+            MetaStore.write(context, item.uri, item.fileName, FileMeta(cleaned, author))
+        }
+    }
+
+    fun updateAuthor(item: MediaItem, author: String) {
+        authorByItem[item.key] = author
+        scope.launch(Dispatchers.IO) {
+            MetaStore.write(
+                context,
+                item.uri,
+                item.fileName,
+                FileMeta(tagsByItem[item.key].orEmpty(), author)
+            )
+        }
+    }
+
+    fun bumpViews(item: MediaItem) {
+        val value = viewsFor(item) + 1
+        viewsByItem[item.key] = value
+        prefs.edit().putInt("nviews_${item.key}", value).apply()
+    }
+
+    LaunchedEffect(folderUri, scanToken) {
+        val uri = folderUri ?: return@LaunchedEffect
+        loading = novels.isEmpty()
+        message = null
+        try {
+            val found = withContext(Dispatchers.IO) { scanMediaFiles(context, uri, NOVEL_EXTENSIONS) }
+            novels = found
+            LibraryCache.saveMedia(context, "novels", found)
+            tagsByItem.clear()
+            authorByItem.clear()
+            viewsByItem.clear()
+            found.forEach {
+                tagsByItem[it.key] = readTags(prefs, it.uri)
+                viewsByItem[it.key] = prefs.getInt("nviews_${it.key}", 0)
+                val meta = runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull()
+                if (meta != null) {
+                    if (meta.tags.isNotEmpty()) tagsByItem[it.key] = meta.tags
+                    if (meta.author.isNotBlank()) authorByItem[it.key] = meta.author
+                }
+            }
+            if (found.isEmpty()) message = "这个文件夹第一层没有 TXT 小说。"
+        } catch (e: SecurityException) {
+            novels = emptyList()
+            tagsByItem.clear()
+            message = "没有访问该文件夹的权限，请重新选择文件夹。"
+        } catch (e: Exception) {
+            novels = emptyList()
+            tagsByItem.clear()
+            message = "扫描失败：${e.message ?: "未知错误"}"
+        } finally {
+            loading = false
+        }
+    }
+
+    val reading = novels.firstOrNull { it.key == readingKey }
+    if (reading != null) {
+        NovelReaderScreen(item = reading, onBack = { readingKey = null })
+        return
+    }
+
+    val detail = novels.firstOrNull { it.uri.toString() == detailUri }
+    if (detail != null) {
+        MediaDetailScreen(
+            kind = MediaKind.NOVEL,
+            item = detail,
+            tags = tagsFor(detail),
+            views = viewsFor(detail),
+            author = authorFor(detail),
+            onEditAuthor = { updateAuthor(detail, it) },
+            onBack = { detailUri = null },
+            onStart = { readingKey = detail.key },
+            onAddTag = { updateTags(detail, tagsFor(detail) + it) },
+            onRemoveTag = { updateTags(detail, tagsFor(detail) - it) }
+        )
+        return
+    }
+
+    MediaShelfScreen(
+        kind = MediaKind.NOVEL,
+        items = novels,
+        loading = loading,
+        message = message,
+        folderUri = folderUri,
+        tagsFor = ::tagsFor,
+        onMenu = onMenu,
+        onPickFolder = onPickFolder,
+        onRescan = { scanToken++ },
+        onOpen = {
+            bumpViews(it)
+            detailUri = it.uri.toString()
+        },
+        viewsFor = ::viewsFor
+    )
+}
+
+/** 上下滑动的阅读页：底部细进度条 + 目录 + 设置。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences(PREFS_NAME, 0) }
+    val scope = rememberCoroutineScope()
+    val progressKey = "nline_${item.key}"
+
+    var text by remember(item.key) { mutableStateOf<String?>(null) }
+    var failure by remember(item.key) { mutableStateOf<String?>(null) }
+    var attempt by remember(item.key) { mutableIntStateOf(0) }
+    var loaded by remember(item.key) { mutableStateOf(false) }
+    var fontSize by remember(item.key) {
+        mutableFloatStateOf(prefs.getFloat("novel_font_size", 18f).coerceIn(14f, 30f))
+    }
+    var lineSpacing by remember(item.key) {
+        mutableFloatStateOf(prefs.getFloat("novel_line_spacing", 1.7f).coerceIn(1.2f, 2.6f))
+    }
+    var showControls by remember(item.key) { mutableStateOf(true) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showToc by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var rangeStart by remember { mutableFloatStateOf(0f) }
+    var rangeEnd by remember { mutableFloatStateOf(0f) }
+    var searchResults by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
+    var searched by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(0f) }
+
+    val listState = rememberLazyListState()
+    val tocState = rememberLazyListState()
+
+    LaunchedEffect(item.key, attempt) {
+        failure = null
+        text = null
+        loaded = false
+        runCatching { withContext(Dispatchers.IO) { loadNovelText(context, item) } }
+            .onSuccess {
+                text = it
+                loaded = true
+            }
+            .onFailure { failure = it.message ?: "未知错误" }
+    }
+
+    BackHandler { onBack() }
+    BackHandler(enabled = showToc) { showToc = false }
+    BackHandler(enabled = showSearch) { showSearch = false }
+
+    val content = text
+    if (content == null) {
+        Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
+            if (failure == null) {
+                CircularProgressIndicator()
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("无法打开小说：$failure", color = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.height(16.dp))
+                    Row {
+                        Button(onClick = { attempt++ }, shape = RectangleShape) { Text("重试") }
+                        Spacer(Modifier.width(12.dp))
+                        OutlinedButton(onClick = onBack, shape = RectangleShape) { Text("返回") }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val lines = remember(content) {
+        content.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val chapters = remember(lines) {
+        val regex = Regex(
+            """^(第\s*[0-9一二三四五六七八九十百千万零两]+\s*[章节回卷部篇集]|序章|楔子|番外|尾声|Chapter\s+\d+)""",
+            RegexOption.IGNORE_CASE
+        )
+        lines.mapIndexedNotNull { index, line ->
+            if (line.length <= 40 && regex.containsMatchIn(line)) index to line else null
+        }
+    }
+    val chapterLines = remember(chapters) { chapters.map { it.first }.toSet() }
+
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) {
+            listState.scrollToItem(prefs.getInt(progressKey, 0).coerceIn(0, lines.lastIndex))
+        }
+    }
+    DisposableEffect(item.key) {
+        onDispose {
+            if (loaded) prefs.edit().putInt(progressKey, listState.firstVisibleItemIndex).apply()
+        }
+    }
+
+    val total = lines.size
+    val currentIndex = if (total == 0) 0 else listState.firstVisibleItemIndex
+    val sliderMax = (total - 1).coerceAtLeast(1).toFloat()
+    val sliderValue = if (dragging) dragValue else currentIndex.toFloat()
+    val percent = if (total <= 1) 100 else (currentIndex * 100 / (total - 1)).coerceIn(0, 100)
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .pointerInput(Unit) {
+                detectTapGestures { showControls = !showControls }
+            }
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(horizontal = 28.dp),
+            contentPadding = PaddingValues(top = 16.dp, bottom = 160.dp)
+        ) {
+            itemsIndexed(lines) { index, line ->
+                val indented = if (index in chapterLines) line else "　　$line"
+                Text(
+                    indented,
+                    fontSize = fontSize.sp,
+                    lineHeight = (fontSize * lineSpacing).sp,
+                    color = Color(0xFF1F1F1F),
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            }
+        }
+
+        if (showControls) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.White.copy(alpha = 0.96f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                }
+                Text(
+                    item.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.White.copy(alpha = 0.96f))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ThinSlider(
+                        value = sliderValue,
+                        valueRange = 0f..sliderMax,
+                        onValueChange = {
+                            dragging = true
+                            dragValue = it
+                        },
+                        onValueChangeFinished = {
+                            val target = dragValue.roundToInt().coerceIn(0, lines.lastIndex.coerceAtLeast(0))
+                            scope.launch { listState.scrollToItem(target) }
+                            dragging = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "$percent%",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { showToc = true }) {
+                        Text("目录", fontSize = 18.sp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        // 打开搜索时，左滑块自动落在当前正在阅读的章节
+                        val currentLine = listState.firstVisibleItemIndex
+                        val position = chapters.indexOfLast { it.first <= currentLine }
+                            .coerceAtLeast(0)
+                        rangeStart = position.toFloat()
+                        rangeEnd = (if (chapters.isEmpty()) 0 else chapters.lastIndex).toFloat()
+                        searched = false
+                        searchResults = emptyList()
+                        showSearch = true
+                    }) {
+                        Text("搜索", fontSize = 18.sp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { showSettings = true }) {
+                        Text("设置", fontSize = 18.sp)
+                    }
+                }
+            }
+        }
+
+        // 目录：从左侧滑出的抽屉
+        AnimatedVisibility(
+            visible = showToc,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showToc = false }
+            )
+        }
+        AnimatedVisibility(
+            visible = showToc,
+            enter = slideInHorizontally(initialOffsetX = { -it }),
+            exit = slideOutHorizontally(targetOffsetX = { -it }),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(340.dp),
+                color = Color.White
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
+                    Text(
+                        "目录",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    HorizontalDivider()
+                    if (chapters.isEmpty()) {
+                        Text(
+                            "没有识别到章节",
+                            modifier = Modifier.padding(20.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        // 打开目录时定位到正在阅读的章节
+                        LaunchedEffect(showToc) {
+                            if (showToc) {
+                                val currentLine = listState.firstVisibleItemIndex
+                                val position = chapters.indexOfLast { it.first <= currentLine }
+                                    .coerceAtLeast(0)
+                                tocState.scrollToItem(position)
+                            }
+                        }
+                        LazyColumn(state = tocState, modifier = Modifier.weight(1f)) {
+                            itemsIndexed(chapters) { listIndex, entry ->
+                                val index = entry.first
+                                val title = entry.second
+                                val currentLine = listState.firstVisibleItemIndex
+                                val nextStart = chapters.getOrNull(listIndex + 1)?.first ?: Int.MAX_VALUE
+                                val isCurrent = index <= currentLine && nextStart > currentLine
+                                TextButton(
+                                    onClick = {
+                                        showToc = false
+                                        scope.launch { listState.scrollToItem(index) }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        fontWeight = if (isCurrent) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val rangeChapters = remember(chapters) {
+        if (chapters.isEmpty()) listOf(0 to "全文") else chapters
+    }
+
+    if (showSearch) {
+        AlertDialog(
+            onDismissRequest = { showSearch = false },
+            title = { Text("搜索") },
+            text = {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text("关键词") }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val keyword = query.trim()
+                                searched = true
+                                if (keyword.isEmpty()) {
+                                    searchResults = emptyList()
+                                } else {
+                                    val lastIdx = rangeChapters.lastIndex
+                                    val startIdx = rangeStart.roundToInt().coerceIn(0, lastIdx)
+                                    val endIdx = rangeEnd.roundToInt().coerceIn(startIdx, lastIdx)
+                                    val startLine = rangeChapters[startIdx].first
+                                    val endLine = if (endIdx >= lastIdx) {
+                                        lines.lastIndex
+                                    } else {
+                                        rangeChapters[endIdx + 1].first - 1
+                                    }
+                                    val found = mutableListOf<Pair<Int, String>>()
+                                    for (i in startLine..endLine) {
+                                        if (found.size >= 500) break
+                                        val line = lines.getOrNull(i) ?: break
+                                        if (line.contains(keyword, ignoreCase = true)) {
+                                            found += i to line
+                                        }
+                                    }
+                                    searchResults = found
+                                }
+                            },
+                            shape = RectangleShape
+                        ) { Text("搜索") }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("章节范围", style = MaterialTheme.typography.titleSmall)
+                    RangeThinSlider(
+                        value = rangeStart..rangeEnd.coerceAtLeast(rangeStart),
+                        valueRange = 0f..rangeChapters.lastIndex.coerceAtLeast(1).toFloat(),
+                        onValueChange = {
+                            rangeStart = it.start
+                            rangeEnd = it.endInclusive
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "第 ${rangeStart.roundToInt() + 1} 章 ～ 第 ${rangeEnd.roundToInt() + 1} 章（共 ${rangeChapters.size} 章）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (searched) {
+                        Spacer(Modifier.height(8.dp))
+                        if (searchResults.isEmpty()) {
+                            Text(
+                                "没有找到匹配内容",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                "找到 ${searchResults.size} 处",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                                itemsIndexed(searchResults) { _, result ->
+                                    TextButton(
+                                        onClick = {
+                                            showSearch = false
+                                            scope.launch { listState.scrollToItem(result.first) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            highlightSnippet(result.second, query.trim()),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSearch = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("阅读设置") },
+            text = {
+                Column {
+                    Text("字号", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            val value = (fontSize - 1f).coerceAtLeast(14f)
+                            fontSize = value
+                            prefs.edit().putFloat("novel_font_size", value).apply()
+                        }) { Text("A-") }
+                        Text("${fontSize.toInt()} sp", style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = {
+                            val value = (fontSize + 1f).coerceAtMost(30f)
+                            fontSize = value
+                            prefs.edit().putFloat("novel_font_size", value).apply()
+                        }) { Text("A+") }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("行间距", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            val value = (lineSpacing - 0.1f).coerceAtLeast(1.2f)
+                            lineSpacing = value
+                            prefs.edit().putFloat("novel_line_spacing", value).apply()
+                        }) { Text("-") }
+                        Text("%.1f 倍".format(lineSpacing), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = {
+                            val value = (lineSpacing + 0.1f).coerceAtMost(2.6f)
+                            lineSpacing = value
+                            prefs.edit().putFloat("novel_line_spacing", value).apply()
+                        }) { Text("+") }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "翻页方式：上下滑动",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettings = false }) { Text("完成") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun RangeThinSlider(
+    value: ClosedFloatingPointRange<Float>,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (ClosedFloatingPointRange<Float>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
+    var active by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .height(56.dp)
+    ) {
+        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val insetPx = with(density) { 8.dp.toPx() }
+        val usablePx = (widthPx - insetPx * 2f).coerceAtLeast(1f)
+        val startFraction = ((value.start - valueRange.start) / span).coerceIn(0f, 1f)
+        val endFraction = ((value.endInclusive - valueRange.start) / span).coerceIn(0f, 1f)
+        val startX = with(density) { (insetPx + usablePx * startFraction).toDp() }
+        val endX = with(density) { (insetPx + usablePx * endFraction).toDp() }
+        val trackWidth = with(density) { usablePx.toDp() }
+
+        val curValue by rememberUpdatedState(value)
+        val curStartFraction by rememberUpdatedState(startFraction)
+        val curEndFraction by rememberUpdatedState(endFraction)
+        val curInset by rememberUpdatedState(insetPx)
+        val curUsable by rememberUpdatedState(usablePx)
+        val curSpan by rememberUpdatedState(span)
+        val curRangeStart by rememberUpdatedState(valueRange.start)
+
+        fun valueAt(x: Float): Float =
+            curRangeStart + ((x - curInset) / curUsable).coerceIn(0f, 1f) * curSpan
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            val startPx = curInset + curUsable * curStartFraction
+                            val endPx = curInset + curUsable * curEndFraction
+                            active = if (abs(offset.x - startPx) <= abs(offset.x - endPx)) 0 else 1
+                            val v = valueAt(offset.x)
+                            val current = curValue
+                            onValueChange(
+                                if (active == 0) {
+                                    v.coerceAtMost(current.endInclusive)..current.endInclusive
+                                } else {
+                                    current.start..v.coerceAtLeast(current.start)
+                                }
+                            )
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            val v = valueAt(change.position.x)
+                            val current = curValue
+                            onValueChange(
+                                if (active == 0) {
+                                    v.coerceAtMost(current.endInclusive)..current.endInclusive
+                                } else {
+                                    current.start..v.coerceAtLeast(current.start)
+                                }
+                            )
+                        }
+                    )
+                }
+        )
+
+        Box(
+            Modifier
+                .offset(x = 8.dp, y = 24.dp)
+                .width(trackWidth)
+                .height(2.dp)
+                .background(accent.copy(alpha = 0.25f))
+        )
+        Box(
+            Modifier
+                .offset(x = startX, y = 24.dp)
+                .width((endX - startX).coerceAtLeast(0.dp))
+                .height(2.dp)
+                .background(accent)
+        )
+        Box(
+            Modifier
+                .offset(x = startX - 8.dp, y = 17.dp)
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Box(
+            Modifier
+                .offset(x = endX - 8.dp, y = 17.dp)
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Text(
+            "${(value.start + 1).roundToInt()}",
+            modifier = Modifier.offset(x = startX - 8.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "${(value.endInclusive + 1).roundToInt()}",
+            modifier = Modifier.offset(x = endX - 8.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** 搜索结果片段：以关键词为中心截取，关键词加下划线。 */
+private fun highlightSnippet(line: String, keyword: String): AnnotatedString {
+    if (keyword.isEmpty()) return AnnotatedString(line)
+    val first = line.indexOf(keyword, ignoreCase = true)
+    val start = if (first > 24) first - 24 else 0
+    val end = (start + 110).coerceAtMost(line.length)
+    val prefix = if (start > 0) "…" else ""
+    val suffix = if (end < line.length) "…" else ""
+    val snippet = prefix + line.substring(start, end) + suffix
+    return buildAnnotatedString {
+        append(snippet)
+        var index = snippet.indexOf(keyword, ignoreCase = true)
+        while (index >= 0) {
+            addStyle(
+                SpanStyle(textDecoration = TextDecoration.Underline),
+                index,
+                index + keyword.length
+            )
+            index = snippet.indexOf(keyword, ignoreCase = true, startIndex = index + keyword.length)
+        }
+    }
+}

@@ -1,0 +1,665 @@
+package com.example.comicshelf
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal enum class MediaKind(
+    val title: String,
+    val placeholder: String,
+    val startLabel: String,
+    val emptyTitle: String,
+    val emptyButton: String
+) {
+    VIDEO("视频", "视频", "开始播放", "选择一个包含多个视频文件的文件夹", "选择视频文件夹"),
+    NOVEL("小说", "TXT", "开始阅读", "选择一个包含多个 TXT 小说的文件夹", "选择小说文件夹"),
+    MUSIC("音乐", "音频", "开始播放", "选择一个包含多个音频文件的文件夹", "选择音乐文件夹")
+}
+
+/** 视频/小说/音乐共用的书架页：卡片、标签栏、搜索，样式与漫画书架一致。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MediaShelfScreen(
+    kind: MediaKind,
+    items: List<MediaItem>,
+    loading: Boolean,
+    message: String?,
+    folderUri: Uri?,
+    tagsFor: (MediaItem) -> List<String>,
+    onMenu: () -> Unit,
+    onPickFolder: () -> Unit,
+    onRescan: () -> Unit,
+    onOpen: (MediaItem) -> Unit,
+    viewsFor: ((MediaItem) -> Int)? = null,
+    topContent: (@Composable () -> Unit)? = null
+) {
+    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var sortByViews by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
+    val allTags = items.flatMap(tagsFor).distinct().sorted()
+    LaunchedEffect(allTags) {
+        selectedTags = selectedTags.intersect(allTags.toSet())
+    }
+
+    val needle = query.trim()
+    val visibleItems = items.filter { item ->
+        val itemTags = tagsFor(item)
+        val tagMatches = selectedTags.isEmpty() || selectedTags.all { it in itemTags }
+        val textMatches = needle.isEmpty() ||
+            item.name.contains(needle, ignoreCase = true) ||
+            itemTags.any { it.contains(needle, ignoreCase = true) }
+        tagMatches && textMatches
+    }
+
+    val orderedItems = if (sortByViews && viewsFor != null) {
+        visibleItems.sortedByDescending { viewsFor(it) }
+    } else {
+        visibleItems
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("${kind.title}（${visibleItems.size}）", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Default.Menu, contentDescription = "主菜单")
+                    }
+                },
+                actions = {
+                    if (viewsFor != null) {
+                        Box {
+                            TextButton(onClick = { sortMenuOpen = true }) {
+                                Text(if (sortByViews) "浏览量" else "排序")
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuOpen,
+                                onDismissRequest = { sortMenuOpen = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("浏览量") },
+                                    onClick = {
+                                        sortByViews = true
+                                        sortMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = onRescan) { Text("重新扫描") }
+                }
+            )
+        }
+    ) { padding ->
+        if (folderUri == null) {
+            MediaEmptyHint(
+                title = kind.emptyTitle,
+                buttonText = kind.emptyButton,
+                onPick = onPickFolder,
+                modifier = Modifier.padding(padding)
+            )
+        } else {
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+                topContent?.invoke()
+                if (items.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedTags.isEmpty(),
+                                onClick = { selectedTags = emptySet() },
+                                label = { Text(ALL_TAGS) }, shape = RectangleShape
+                            )
+                            allTags.forEach { tag ->
+                                val selected = tag in selectedTags
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedTags = if (selected) selectedTags - tag else selectedTags + tag
+                                    },
+                                    label = { Text(tag) }, shape = RectangleShape
+                                )
+                            }
+                        }
+                        IconButton(onClick = {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) query = ""
+                        }) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "搜索",
+                                tint = if (searchOpen || query.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = { Text("搜索${kind.title}或标签") },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    TextButton(onClick = { query = "" }) { Text("清除") }
+                                }
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                message?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+
+                val emptyText = when {
+                    loading -> null
+                    items.isEmpty() -> null
+                    visibleItems.isEmpty() -> "没有匹配的${kind.title}。"
+                    else -> null
+                }
+                if (emptyText != null) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                        val portrait = maxWidth < maxHeight
+                        val columns = if (portrait) 4 else if (kind == MediaKind.VIDEO) 4 else 6
+                        val gap = 16.dp
+                        val cellWidth = (maxWidth - gap * (columns - 1)) / columns
+                        val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
+                        if (kind == MediaKind.VIDEO) {
+                            // 视频封面按真实比例显示，竖屏封面自然更高（约两个横屏封面高度）。
+                            LazyVerticalStaggeredGrid(
+                                columns = StaggeredGridCells.Fixed(columns),
+                                modifier = Modifier.fillMaxSize(),
+                                verticalItemSpacing = gap,
+                                horizontalArrangement = Arrangement.spacedBy(gap),
+                                contentPadding = PaddingValues(bottom = 28.dp)
+                            ) {
+                                items(orderedItems, key = { it.key }) { item ->
+                                    MediaCard(
+                                        kind = kind,
+                                        item = item,
+                                        maxCover = maxCover,
+                                        onOpen = { onOpen(item) }
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(gap),
+                                horizontalArrangement = Arrangement.spacedBy(gap),
+                                contentPadding = PaddingValues(bottom = 28.dp)
+                            ) {
+                                items(orderedItems, key = { it.key }) { item ->
+                                    MediaCard(
+                                        kind = kind,
+                                        item = item,
+                                        maxCover = maxCover,
+                                        onOpen = { onOpen(item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 分页书架：固定列数、每页固定行数，左右滑动翻页。 */
+@Composable
+internal fun <T> PagedShelfGrid(
+    items: List<T>,
+    columns: Int,
+    rowsPerPage: Int,
+    modifier: Modifier = Modifier,
+    card: @Composable (T, DpSize) -> Unit
+) {
+    val pageSize = columns * rowsPerPage
+    val pages = remember(items) { items.chunked(pageSize).ifEmpty { listOf(emptyList()) } }
+    val pagerState = rememberPagerState { pages.size }
+
+    Column(modifier) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            pageSpacing = 16.dp
+        ) { pageIndex ->
+            val pageItems = pages[pageIndex]
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val hGap = 16.dp
+                val vGap = 20.dp
+                val cellWidth = (maxWidth - hGap * (columns - 1)) / columns
+                val cellHeight = (maxHeight - vGap * (rowsPerPage - 1)) / rowsPerPage
+                // 卡片下方要放名字，封面可用高度比单元格略小。
+                val maxCover = DpSize(
+                    width = cellWidth,
+                    height = (cellHeight - 34.dp).coerceAtLeast(80.dp)
+                )
+                Column(
+                    Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(vGap)
+                ) {
+                    for (row in 0 until rowsPerPage) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(hGap)
+                        ) {
+                            for (col in 0 until columns) {
+                                val item = pageItems.getOrNull(row * columns + col)
+                                Box(
+                                    Modifier.weight(1f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (item != null) card(item, maxCover)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (pages.size > 1) {
+            Text(
+                "第 ${pagerState.currentPage + 1} / ${pages.size} 页",
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaCard(kind: MediaKind, item: MediaItem, maxCover: DpSize, onOpen: () -> Unit) {
+    val context = LocalContext.current
+    val cover = remember(item.key, kind) {
+        if (kind == MediaKind.VIDEO) videoCoverFile(context, item) else null
+    }
+    var coverReady by remember(item.key, kind) { mutableStateOf(cover?.isFile == true) }
+    var coverAspect by remember(item.key, kind) { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(item.key, kind) {
+        if (kind == MediaKind.VIDEO) {
+            if (!coverReady) {
+                withContext(Dispatchers.IO) { runCatching { ensureVideoCover(context, item) } }
+                coverReady = cover?.isFile == true
+            }
+            if (cover != null && cover.isFile) {
+                coverAspect = withContext(Dispatchers.IO) {
+                    runCatching { bitmapAspect(cover) }.getOrNull()
+                }
+            }
+        }
+    }
+
+    // 视频封面用真实画面比例：横屏视频就是横向卡片，不会出现上下空白。
+    val cardAspect = if (kind == MediaKind.VIDEO) (coverAspect ?: 16f / 10f) else 0.72f
+    val coverWidth = minOf(maxCover.width, maxCover.height * cardAspect)
+    val coverHeight = coverWidth / cardAspect
+
+    Column(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier
+                .width(coverWidth)
+                .height(coverHeight)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            if (kind == MediaKind.VIDEO && coverReady && cover != null && cover.isFile) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(cover)
+                        .memoryCacheKey("${cover.absolutePath}:${cover.lastModified()}")
+                        .build(),
+                    contentDescription = item.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                )
+            } else if (kind == MediaKind.VIDEO) {
+                Text(
+                    kind.placeholder,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    item.name,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            item.name,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+/** 视频/小说/音乐详情页：布局与漫画详情页一致，可管理标签后进入播放/阅读。 */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun MediaDetailScreen(
+    kind: MediaKind,
+    item: MediaItem,
+    tags: List<String>,
+    views: Int? = null,
+    author: String = "",
+    onEditAuthor: (String) -> Unit = {},
+    onBack: () -> Unit,
+    onStart: () -> Unit,
+    onAddTag: (String) -> Unit,
+    onRemoveTag: (String) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val cover = remember(item.key, kind) {
+        if (kind == MediaKind.VIDEO) videoCoverFile(context, item) else null
+    }
+    var coverReady by remember(item.key, kind) { mutableStateOf(cover?.isFile == true) }
+    var coverAspect by remember(item.key, kind) { mutableStateOf<Float?>(null) }
+    var durationMs by remember(item.key, kind) { mutableStateOf<Long?>(null) }
+    var tagEditorOpen by remember { mutableStateOf(false) }
+    var authorEditorOpen by remember { mutableStateOf(false) }
+
+    BackHandler { onBack() }
+
+    LaunchedEffect(item.key, kind) {
+        if (kind != MediaKind.NOVEL && durationMs == null) {
+            durationMs = withContext(Dispatchers.IO) { probeMediaDuration(context, item) }
+        }
+        if (kind == MediaKind.VIDEO) {
+            if (!coverReady) {
+                withContext(Dispatchers.IO) { runCatching { ensureVideoCover(context, item) } }
+                coverReady = cover?.isFile == true
+            }
+            if (cover != null && cover.isFile) {
+                coverAspect = withContext(Dispatchers.IO) {
+                    runCatching { bitmapAspect(cover) }.getOrNull()
+                }
+            }
+        }
+    }
+
+    if (tagEditorOpen) {
+        TagEditorDialog(
+            comicName = item.name,
+            tags = tags,
+            onAdd = onAddTag,
+            onRemove = onRemoveTag,
+            onDismiss = { tagEditorOpen = false }
+        )
+    }
+
+    if (authorEditorOpen) {
+        var authorInput by remember { mutableStateOf(author) }
+        AlertDialog(
+            onDismissRequest = { authorEditorOpen = false },
+            title = { Text("作者") },
+            text = {
+                OutlinedTextField(
+                    value = authorInput,
+                    onValueChange = { authorInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("作者名称") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onEditAuthor(authorInput.trim())
+                    authorEditorOpen = false
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { authorEditorOpen = false }) { Text("取消") }
+            }
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("${kind.title}详情", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    TextButton(onClick = onBack) { Text("返回") }
+                }
+            )
+        }
+    ) { padding ->
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(20.dp)
+        ) {
+            val wide = maxWidth >= 600.dp
+            val detailAspect = if (kind == MediaKind.VIDEO) (coverAspect ?: 16f / 10f) else 0.72f
+            val coverBase = if (kind == MediaKind.VIDEO) 560.dp else 420.dp
+            // 按可用高度计算封面尺寸，保证封面完整显示、详情页不需要上下滑动
+            val coverWidth = minOf(
+                if (wide) coverBase else 260.dp,
+                (maxHeight - 24.dp) * detailAspect
+            )
+
+            val coverBlock: @Composable () -> Unit = {
+                Box(
+                    Modifier
+                        .width(coverWidth)
+                        .aspectRatio(detailAspect)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (kind == MediaKind.VIDEO && coverReady && cover != null && cover.isFile) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context).data(cover)
+                                .memoryCacheKey("${cover.absolutePath}:${cover.lastModified()}")
+                                .build(),
+                            contentDescription = item.name,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit
+                        )
+                    } else if (kind == MediaKind.VIDEO) {
+                        Text(
+                            kind.placeholder,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            item.name,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            val infoBlock: @Composable () -> Unit = {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        item.name,
+                        modifier = Modifier.pointerInput(item.name) {
+                            detectTapGestures(onLongPress = {
+                                clipboard.setText(AnnotatedString(item.name))
+                                Toast.makeText(context, "已复制文件名", Toast.LENGTH_SHORT).show()
+                            })
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (author.isBlank()) "作者：未填写" else "作者：$author",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = { authorEditorOpen = true }) { Text("编辑") }
+                    }
+                    if (views != null) {
+                        Text(
+                            "浏览量：$views",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        when (kind) {
+                            MediaKind.NOVEL -> "TXT"
+                            else -> durationMs?.let { formatDuration(it) } ?: "读取中…"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "标签",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (tags.isEmpty()) {
+                        Text(
+                            "未添加标签",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            tags.forEach { tag ->
+                                Surface(
+                                    shape = RectangleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        tag,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = { tagEditorOpen = true }, shape = RectangleShape) { Text("管理标签") }
+
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onStart,
+                        shape = RectangleShape,
+                        modifier = Modifier.height(52.dp)
+                    ) {
+                        Text(kind.startLabel, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+
+            if (wide) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    coverBlock()
+                    Box(Modifier.weight(1f)) { infoBlock() }
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    coverBlock()
+                    Box(Modifier.fillMaxWidth()) { infoBlock() }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ComicShelf 网页原型（可批注）</title>
+<style>
+  :root {
+    --primary: #6750a4;
+    --on-primary: #ffffff;
+    --primary-container: #eaddff;
+    --secondary-container: #e8def8;
+    --on-secondary-container: #1d192b;
+    --surface: #fffbfe;
+    --surface-variant: #e7e0ec;
+    --on-surface: #1c1b1f;
+    --on-surface-variant: #49454f;
+    --outline: #79747e;
+    --line: #e3dfe9;
+    --font: Roboto, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: #e9edf3; font-family: var(--font); color: var(--on-surface); }
+
+  .proto-bar {
+    height: 46px; display: flex; align-items: center; gap: 10px; padding: 0 14px;
+    background: #111827; color: #fff; font-size: 12.5px; position: sticky; top: 0; z-index: 5;
+  }
+  .proto-brand { font-weight: 700; letter-spacing: .2px; }
+  .proto-tabs { display: flex; gap: 4px; }
+  .proto-tabs button {
+    appearance: none; border: 1px solid transparent; background: transparent; color: #cbd5e1;
+    font: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  }
+  .proto-tabs button:hover { background: #1f2937; color: #fff; }
+  .proto-tabs button.active { background: #1f2937; color: #fff; border-color: #374151; }
+  .proto-hint { margin-left: auto; color: #94a3b8; white-space: nowrap; }
+  .proto-hint b { color: #e2e8f0; font-weight: 600; }
+
+  .stage {
+    min-height: calc(100vh - 46px); padding: 16px;
+    display: flex; align-items: flex-start; justify-content: center;
+  }
+
+  .phone {
+    width: 100%; max-width: 960px; height: min(600px, calc(100vh - 78px));
+    display: flex; flex-direction: column; overflow: hidden;
+    background: var(--surface); border-radius: 16px;
+    box-shadow: 0 12px 40px rgba(20, 30, 55, .16);
+    color: var(--on-surface);
+  }
+
+  .topbar {
+    flex: none; height: 64px; padding: 0 8px 0 16px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .topbar .title {
+    flex: 1; min-width: 0; font-size: 22px; font-weight: 700;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .topbar .actions { display: flex; align-items: center; gap: 4px; }
+  .topbar.dark { background: #000; color: #fff; }
+  .topbar .indicator { color: #fff; padding: 0 16px; font-size: 14px; }
+
+  .textbtn {
+    appearance: none; border: none; background: transparent; color: var(--primary);
+    font: inherit; font-size: 14px; font-weight: 500; padding: 8px 12px;
+    border-radius: 999px; cursor: pointer; white-space: nowrap;
+  }
+  .textbtn:hover { background: rgba(103, 80, 164, .08); }
+  .textbtn.light { color: #fff; }
+
+  .content { flex: 1; min-height: 0; overflow: auto; padding: 0 16px 20px; }
+
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; min-height: 48px;
+  }
+  .section-head h2 { margin: 0; font-size: 22px; font-weight: 700; }
+  .section-head .textbtn { margin-right: -12px; }
+
+  .search {
+    height: 56px; margin-top: 4px; padding: 0 16px;
+    border: 1px solid var(--outline); border-radius: 4px;
+    display: flex; align-items: center; gap: 10px;
+    color: var(--on-surface-variant); font-size: 16px;
+  }
+  .search .clear { margin-left: auto; color: var(--primary); font-size: 13px; font-weight: 500; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+  .chip {
+    height: 32px; padding: 0 14px; border-radius: 8px;
+    border: 1px solid var(--outline); color: var(--on-surface-variant);
+    display: inline-flex; align-items: center; font-size: 14px;
+    white-space: nowrap;
+  }
+  .chip.selected { background: var(--secondary-container); border-color: transparent; color: var(--on-secondary-container); }
+
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 14px 12px; padding-bottom: 20px;
+  }
+  .card { min-width: 0; }
+  .cover {
+    aspect-ratio: .72; border-radius: 10px;
+    background: linear-gradient(150deg, var(--c1, #556), var(--c2, #223));
+    display: grid; place-items: center;
+    color: rgba(255, 255, 255, .82); font-size: 22px; font-weight: 700;
+    letter-spacing: 1px;
+  }
+  .card-title {
+    margin-top: 6px; font-size: 13px; font-weight: 500; line-height: 1.35;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .card-tags {
+    margin-top: 2px; font-size: 11px; color: var(--primary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* Detail */
+  .detail-content { display: block; padding: 20px; }
+  .detail-row { display: flex; align-items: flex-start; gap: 28px; }
+  .detail-cover {
+    width: 300px; flex: none; aspect-ratio: .72; border-radius: 14px;
+    background: linear-gradient(150deg, #4f6fb5, #263a63);
+    display: grid; place-items: center; color: rgba(255, 255, 255, .85);
+    font-size: 34px; font-weight: 700; letter-spacing: 1px;
+  }
+  .detail-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  .detail-info h1 { margin: 0; font-size: 24px; line-height: 1.3; font-weight: 700; }
+  .meta { color: var(--on-surface-variant); font-size: 16px; }
+  .meta.small { font-size: 14px; }
+  .label { margin-top: 4px; font-size: 14px; font-weight: 700; }
+  .tag {
+    display: inline-flex; align-items: center; height: 28px; padding: 0 12px;
+    border-radius: 999px; background: var(--secondary-container);
+    color: var(--on-secondary-container); font-size: 13px;
+  }
+  .outlined {
+    align-self: flex-start; margin-top: 2px;
+    appearance: none; height: 40px; padding: 0 24px;
+    border: 1px solid var(--outline); border-radius: 999px;
+    background: transparent; color: var(--primary);
+    font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
+  }
+  .outlined:hover { background: rgba(103, 80, 164, .06); }
+  .filled {
+    width: 100%; height: 52px; margin-top: 28px;
+    border: none; border-radius: 999px; background: var(--primary); color: var(--on-primary);
+    font: inherit; font-size: 16px; font-weight: 600; cursor: pointer;
+  }
+  .filled:hover { background: #5b4699; }
+
+  /* Reader */
+  .phone.reader { background: #000; }
+  .reader-page {
+    flex: 1; min-height: 0; display: grid; place-items: center;
+    background: #000; overflow: hidden;
+  }
+  .manga-page {
+    width: min(430px, 82%); height: 100%; background: #fbfbf8;
+    display: flex; flex-direction: column; gap: 10px; padding: 16px;
+    box-shadow: 0 0 40px rgba(255, 255, 255, .12);
+  }
+  .panel { flex: 1; background: #d9d9d4; border: 1.5px solid #2a2a2a; position: relative; overflow: hidden; }
+  .panel::after {
+    content: ""; position: absolute; inset: auto -10% -30% auto;
+    width: 70%; height: 70%; border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, #f2f2ee, #bdbdb7);
+  }
+  .panel.p2::after { inset: auto auto -25% -10%; }
+  .panel.p3::after { inset: -20% -10% auto auto; width: 55%; height: 55%; }
+
+  @media (max-width: 700px) {
+    .detail-row { flex-direction: column; gap: 20px; }
+    .detail-cover { width: 220px; align-self: center; }
+    .detail-info { width: 100%; }
+    .proto-hint { display: none; }
+    .phone { height: calc(100vh - 78px); }
+  }
+</style>
+</head>
+<body>
+
+<header class="proto-bar">
+  <span class="proto-brand">ComicShelf 网页原型</span>
+  <nav class="proto-tabs">
+    <button data-view="shelf" class="active" id="proto-tab-shelf">书架</button>
+    <button data-view="detail" id="proto-tab-detail">详情</button>
+    <button data-view="reader" id="proto-tab-reader">阅读器</button>
+  </nav>
+  <span class="proto-hint">按 <b>Ctrl+Shift+C</b> 点击要改的元素，写下你想改成什么样</span>
+</header>
+
+<main class="stage">
+
+  <!-- ============ 书架页 ============ -->
+  <section class="phone" id="view-shelf" aria-label="书架页原型">
+    <div class="topbar" id="shelf-topbar">
+      <div class="title" id="shelf-title">漫画书架</div>
+      <div class="actions">
+        <button class="textbtn" id="shelf-select-folder">选择文件夹</button>
+      </div>
+    </div>
+
+    <div class="content" id="shelf-content">
+      <div class="section-head" id="shelf-title-row">
+        <h2 id="shelf-count">我的漫画（12）</h2>
+        <button class="textbtn" id="shelf-rescan">重新扫描</button>
+      </div>
+
+      <div class="search" id="shelf-search">
+        <span>搜索漫画或标签</span>
+        <span class="clear" id="shelf-search-clear">清除</span>
+      </div>
+
+      <div class="chips" id="shelf-tags">
+        <span class="chip selected" id="shelf-tag-all">全部</span>
+        <span class="chip" id="shelf-tag-scifi">科幻</span>
+        <span class="chip" id="shelf-tag-daily">日常</span>
+        <span class="chip" id="shelf-tag-healing">治愈</span>
+        <span class="chip" id="shelf-tag-adventure">冒险</span>
+      </div>
+
+      <div class="grid" id="shelf-grid">
+        <article class="card" id="shelf-card-1">
+          <div class="cover" style="--c1:#5b7cc4;--c2:#2b3f6b">ZIP</div>
+          <div class="card-title">葬送的芙莉莲 第 1 卷</div>
+          <div class="card-tags">奇幻 · 冒险</div>
+        </article>
+        <article class="card" id="shelf-card-2">
+          <div class="cover" style="--c1:#c2703f;--c2:#7a2f1f">ZIP</div>
+          <div class="card-title">迷宫饭 第 3 卷</div>
+          <div class="card-tags">奇幻 · 美食</div>
+        </article>
+        <article class="card" id="shelf-card-3">
+          <div class="cover" style="--c1:#8a5bc9;--c2:#3c2366">ZIP</div>
+          <div class="card-title">蓝色时期 第 2 卷</div>
+          <div class="card-tags">校园 · 艺术</div>
+        </article>
+        <article class="card" id="shelf-card-4">
+          <div class="cover" style="--c1:#3f9b86;--c2:#1d5a4c">ZIP</div>
+          <div class="card-title">跃动青春 第 5 卷</div>
+          <div class="card-tags">日常 · 治愈</div>
+        </article>
+        <article class="card" id="shelf-card-5">
+          <div class="cover" style="--c1:#c05a83;--c2:#6e2445">ZIP</div>
+          <div class="card-title">辉夜大小姐 第 8 卷</div>
+          <div class="card-tags">恋爱 · 喜剧</div>
+        </article>
+        <article class="card" id="shelf-card-6">
+          <div class="cover" style="--c1:#4e8fbd;--c2:#224a67">ZIP</div>
+          <div class="card-title">排球少年 第 12 卷</div>
+          <div class="card-tags">运动 · 热血</div>
+        </article>
+        <article class="card" id="shelf-card-7">
+          <div class="cover" style="--c1:#b6913f;--c2:#6b4f16">ZIP</div>
+          <div class="card-title">来自深渊 第 4 卷</div>
+          <div class="card-tags">冒险 · 奇幻</div>
+        </article>
+        <article class="card" id="shelf-card-8">
+          <div class="cover" style="--c1:#678a9c;--c2:#2f4653">ZIP</div>
+          <div class="card-title">夏目友人帐 第 6 卷</div>
+          <div class="card-tags">治愈 · 日常</div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 详情页 ============ -->
+  <section class="phone" id="view-detail" aria-label="详情页原型" hidden>
+    <div class="topbar" id="detail-topbar">
+      <button class="textbtn" id="detail-back">返回</button>
+      <div class="title" id="detail-titlebar">漫画详情</div>
+    </div>
+
+    <div class="content detail-content" id="detail-content">
+      <div class="detail-row" id="detail-row">
+        <div class="detail-cover" id="detail-cover">ZIP</div>
+
+        <div class="detail-info" id="detail-info">
+          <h1 id="detail-title">葬送的芙莉莲 第 1 卷</h1>
+          <div class="meta" id="detail-meta">共 128 页 · 86.4 MB</div>
+          <div class="meta small" id="detail-progress">上次读到第 12 页</div>
+
+          <div class="label" id="detail-tags-label">标签</div>
+          <div class="chips" id="detail-tags" style="margin:0">
+            <span class="tag" id="detail-tag-1">奇幻</span>
+            <span class="tag" id="detail-tag-2">冒险</span>
+            <span class="tag" id="detail-tag-3">漫画</span>
+          </div>
+
+          <button class="outlined" id="detail-manage-tags">管理标签</button>
+        </div>
+      </div>
+
+      <button class="filled" id="detail-read">继续阅读（第 13 页）</button>
+    </div>
+  </section>
+
+  <!-- ============ 阅读器 ============ -->
+  <section class="phone reader" id="view-reader" aria-label="阅读器原型" hidden>
+    <div class="topbar dark" id="reader-topbar">
+      <button class="textbtn light" id="reader-back">返回</button>
+      <div class="title" id="reader-title">葬送的芙莉莲 第 1 卷</div>
+      <div class="indicator" id="reader-page-indicator">13/128</div>
+    </div>
+
+    <div class="reader-page" id="reader-page">
+      <div class="manga-page" id="reader-image">
+        <div class="panel p1"></div>
+        <div class="panel p2"></div>
+        <div class="panel p3"></div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var views = ["shelf", "detail", "reader"];
+  var tabs = {
+    shelf: document.getElementById("proto-tab-shelf"),
+    detail: document.getElementById("proto-tab-detail"),
+    reader: document.getElementById("proto-tab-reader")
+  };
+
+  function show(name) {
+    if (views.indexOf(name) < 0) name = "shelf";
+    views.forEach(function (v) {
+      document.getElementById("view-" + v).hidden = v !== name;
+      tabs[v].classList.toggle("active", v === name);
+    });
+    if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+  }
+
+  views.forEach(function (v) {
+    tabs[v].addEventListener("click", function () { show(v); });
+  });
+
+  window.addEventListener("hashchange", function () {
+    show(location.hash.replace("#", ""));
+  });
+
+  show(location.hash.replace("#", "") || "shelf");
+})();
+</script>
+</body>
+</html>

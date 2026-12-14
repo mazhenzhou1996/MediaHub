@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ComicShelf UI 标注工具</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --line: #e3e6ec;
+    --text: #1c2330;
+    --muted: #6b7686;
+    --brand: #2f6df6;
+    --danger: #d93a3a;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .topbar {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 12px 18px;
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 20;
+  }
+  .brand { font-size: 16px; font-weight: 700; margin-right: auto; }
+  .brand small { font-weight: 400; color: var(--muted); margin-left: 8px; font-size: 12px; }
+  .btn {
+    appearance: none; border: 1px solid var(--line); background: #fff; color: var(--text);
+    padding: 7px 12px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .btn:hover { background: #f0f3fa; }
+  .btn.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .btn.primary:hover { background: #2459d8; }
+  .btn.danger { color: var(--danger); }
+  .hint {
+    padding: 8px 18px; color: var(--muted); font-size: 12.5px;
+    background: #eef3ff; border-bottom: 1px solid #dde7ff;
+  }
+  .hint b { color: var(--brand); }
+  .layout {
+    display: grid; grid-template-columns: minmax(0, 1fr) 340px;
+    height: calc(100vh - 101px);
+  }
+  .canvas-wrap { min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .pagebar {
+    display: flex; align-items: center; gap: 8px; padding: 10px 14px 0;
+    color: var(--muted); font-size: 12.5px;
+  }
+  .pagebar select {
+    border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px;
+    font: inherit; font-size: 12.5px; color: var(--text); background: #fff;
+  }
+  .tabs { display: flex; gap: 6px; padding: 10px 14px 0; flex-wrap: wrap; }
+  .tab {
+    border: 1px solid var(--line); background: #fff; border-radius: 8px;
+    padding: 5px 10px; cursor: pointer; font-size: 12.5px; color: var(--muted);
+    max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .tab.active { border-color: var(--brand); color: var(--brand); background: #eef3ff; }
+  .tab .n { display: inline-block; margin-left: 6px; background: #e7ebf3; color: var(--muted); border-radius: 99px; padding: 0 6px; }
+  .tab.active .n { background: var(--brand); color: #fff; }
+  .stage-scroll { flex: 1; overflow: auto; padding: 14px; }
+  .stage {
+    position: relative; display: inline-block; line-height: 0;
+    background: #fff; border: 1px solid var(--line); border-radius: 8px;
+    box-shadow: 0 2px 14px rgba(23, 39, 77, .07);
+    max-width: 100%;
+  }
+  .stage img { display: block; max-width: 100%; max-height: calc(100vh - 240px); width: auto; height: auto; }
+  .pins { position: absolute; inset: 0; }
+  .pin {
+    position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+    border-radius: 50%; border: 2px solid #fff; background: var(--brand); color: #fff;
+    font-size: 12px; font-weight: 700; line-height: 22px; text-align: center;
+    cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.28); user-select: none;
+    transition: transform .08s ease;
+  }
+  .pin:hover { transform: scale(1.12); }
+  .pin.selected { outline: 3px solid rgba(47,109,246,.3); }
+  .pin.c-size { background: #8a4fd8; }
+  .pin.c-color { background: #e08a12; }
+  .pin.c-text { background: #1f9d63; }
+  .pin.c-action { background: #d9478f; }
+  .pin.c-other { background: #68758a; }
+  .empty {
+    margin: auto; text-align: center; color: var(--muted); padding: 40px 24px; max-width: 520px;
+  }
+  .empty .big { font-size: 40px; line-height: 1; margin-bottom: 14px; }
+  .empty h2 { margin: 0 0 6px; font-size: 17px; color: var(--text); }
+  .empty p { margin: 6px 0; font-size: 13px; }
+  .empty .drop {
+    margin-top: 16px; border: 2px dashed #c9d2e4; border-radius: 12px; padding: 22px;
+    color: #8b96a8; cursor: pointer; background: #fbfcff;
+  }
+  .empty .drop:hover, .empty .drop.over { border-color: var(--brand); color: var(--brand); background: #f2f6ff; }
+  .panel {
+    background: var(--card); border-left: 1px solid var(--line);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .panel-head {
+    padding: 12px 14px; border-bottom: 1px solid var(--line); font-weight: 700;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .panel-head span { color: var(--muted); font-weight: 400; font-size: 12.5px; }
+  .notes { overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .note {
+    border: 1px solid var(--line); border-radius: var(--radius); padding: 9px 10px; background: #fff;
+  }
+  .note.selected { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(47,109,246,.12); }
+  .note-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .badge {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--brand); color: #fff;
+    font-size: 11.5px; font-weight: 700; display: grid; place-items: center; flex: none;
+  }
+  .badge.c-size { background: #8a4fd8; }
+  .badge.c-color { background: #e08a12; }
+  .badge.c-text { background: #1f9d63; }
+  .badge.c-action { background: #d9478f; }
+  .badge.c-other { background: #68758a; }
+  .note select {
+    border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; font-size: 12px;
+    color: var(--muted); background: #fff;
+  }
+  .note .where { margin-left: auto; font-size: 11px; color: #9aa4b4; font-variant-numeric: tabular-nums; }
+  .note textarea {
+    width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--line);
+    border-radius: 7px; padding: 7px 8px; font: inherit; font-size: 13px; background: #fbfcfe;
+  }
+  .note textarea:focus { outline: 2px solid rgba(47,109,246,.25); border-color: var(--brand); background: #fff; }
+  .note-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
+  .note-del { border: none; background: none; color: var(--danger); font-size: 12px; cursor: pointer; padding: 2px 4px; }
+  .note-del:hover { text-decoration: underline; }
+  .empty-notes { color: var(--muted); text-align: center; padding: 30px 18px; font-size: 13px; line-height: 1.8; }
+  #toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(10px);
+    background: #1c2330; color: #fff; padding: 9px 16px; border-radius: 8px; font-size: 13px;
+    opacity: 0; pointer-events: none; transition: all .18s ease; z-index: 50;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  dialog {
+    border: none; border-radius: 12px; padding: 0; width: min(720px, 92vw);
+    box-shadow: 0 20px 60px rgba(0,0,0,.3);
+  }
+  dialog::backdrop { background: rgba(20, 28, 44, .35); }
+  .dlg-head { padding: 14px 16px; border-bottom: 1px solid var(--line); font-weight: 700; }
+  .dlg-body { padding: 12px 16px; }
+  .dlg-body textarea {
+    width: 100%; height: 320px; font: 12.5px/1.6 Consolas, monospace;
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px; resize: vertical;
+  }
+  .dlg-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 300px; height: auto; }
+    .panel { border-left: none; border-top: 1px solid var(--line); }
+    .stage img { max-height: 52vh; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">ComicShelf UI 标注 <small>点哪儿改哪儿，然后复制给我</small></div>
+  <label class="btn primary">添加截图<input id="file" type="file" accept="image/*" multiple hidden></label>
+  <button class="btn" id="copy">复制标注</button>
+  <button class="btn" id="download">下载 .md</button>
+  <button class="btn danger" id="clear">清空</button>
+</header>
+
+<div class="hint">
+  用法：<b>添加或粘贴截图</b> → <b>点图片上要改的位置</b> → 右侧写下期望效果（比如“按钮挪到右上角”）→ <b>复制标注</b> 发回对话。
+</div>
+
+<main class="layout">
+  <section class="canvas-wrap">
+    <div class="pagebar" id="pagebar" hidden>
+      <label for="pageLabel">当前页面</label>
+      <select id="pageLabel">
+        <option value="书架页">书架页（ShelfScreen.kt）</option>
+        <option value="详情页">详情页（DetailScreen.kt）</option>
+        <option value="阅读器">阅读器（ReaderScreen.kt）</option>
+        <option value="其他">其他 / 不确定</option>
+      </select>
+    </div>
+    <div class="tabs" id="tabs"></div>
+    <div class="stage-scroll" id="stageScroll">
+      <div class="empty" id="empty">
+        <div class="big">🖼️</div>
+        <h2>还没有截图</h2>
+        <p>点右上角「添加截图」，或直接把图片拖进来。</p>
+        <p>也可以复制一张截图后按 <b>Ctrl+V</b> 粘贴。</p>
+        <div class="drop" id="drop">把截图拖到这里，或点击选择文件</div>
+      </div>
+      <div class="stage" id="stage" hidden>
+        <img id="img" alt="待标注界面">
+        <div class="pins" id="pins"></div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <div class="panel-head">备注 <span id="count">0 条</span></div>
+    <div class="notes" id="notes"></div>
+    <div class="empty-notes" id="emptyNotes">还没有标注。<br>点击左侧图片中要修改的位置。</div>
+  </aside>
+</main>
+
+<div id="toast"></div>
+
+<dialog id="exportDialog">
+  <div class="dlg-head">标注内容（全选复制，或直接关闭）</div>
+  <div class="dlg-body"><textarea id="exportText" readonly></textarea></div>
+  <div class="dlg-foot">
+    <button class="btn" id="dlgCopy">复制</button>
+    <button class="btn primary" id="dlgClose">关闭</button>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  "use strict";
+
+  const LS_KEY = "comicshelf-ui-annotations-v1";
+  const CATS = [
+    { id: "position", label: "位置", cls: "c-pos" },
+    { id: "size", label: "大小", cls: "c-size" },
+    { id: "color", label: "颜色", cls: "c-color" },
+    { id: "text", label: "文字", cls: "c-text" },
+    { id: "action", label: "交互", cls: "c-action" },
+    { id: "other", label: "其他", cls: "c-other" }
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    images: [],            // { name, url, w, h }
+    active: null,          // image name
+    notes: []              // { id, image, x, y, cat, text }
+  };
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(LS_KEY) || "[]");
+    if (Array.isArray(saved)) state.notes = saved;
+  } catch (e) { /* ignore */ }
+
+  function save() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state.notes)); } catch (e) { /* ignore */ }
+  }
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("show"), 1800);
+  }
+
+  function catOf(id) { return CATS.find((c) => c.id === id) || CATS[0]; }
+
+  function notesFor(name) {
+    return state.notes.filter((n) => n.image === name).sort((a, b) => a.id - b.id);
+  }
+
+  function guessLabel(name) {
+    const n = String(name).toLowerCase();
+    if (n.includes("detail") || n.includes("详情")) return "详情页";
+    if (n.includes("reader") || n.includes("阅读") || n.includes("read")) return "阅读器";
+    if (n.includes("shelf") || n.includes("书架") || n.includes("home")) return "书架页";
+    return "其他";
+  }
+
+  function activeImage() {
+    return state.images.find((i) => i.name === state.active) || null;
+  }
+
+  function addImage(name, url, w, h) {
+    if (!name) name = "screenshot-" + (state.images.length + 1) + ".png";
+    const existing = state.images.find((i) => i.name === name);
+    if (existing) {
+      toast("这张截图已经在列表里了：" + name);
+      return;
+    }
+    state.images.push({ name, url, w, h, label: guessLabel(name) });
+    state.active = name;
+    render();
+  }
+
+  function handleFiles(files) {
+    const list = Array.from(files || []).filter((f) => f.type.startsWith("image/"));
+    if (!list.length) { toast("没有找到图片文件"); return; }
+    list.forEach((file) => {
+      const url = URL.createObjectURL(file);
+      const probe = new Image();
+      probe.onload = () => {
+        addImage(file.name || ("screenshot-" + Date.now() + ".png"), url, probe.naturalWidth, probe.naturalHeight);
+      };
+      probe.onerror = () => toast("无法读取图片：" + file.name);
+      probe.src = url;
+    });
+  }
+
+  function clearAll() {
+    if (!state.notes.length && !state.images.length) return;
+    if (!confirm("清空所有截图和标注？此操作不可撤销。")) return;
+    state.images.forEach((i) => URL.revokeObjectURL(i.url));
+    state.images = [];
+    state.notes = [];
+    state.active = null;
+    save();
+    render();
+    toast("已清空");
+  }
+
+  function addNote(x, y) {
+    if (!activeImage()) return;
+    const id = Date.now() * 10 + Math.floor(Math.random() * 9);
+    state.notes.push({ id, image: state.active, x, y, cat: "position", text: "" });
+    save();
+    render();
+    focusNote(id);
+  }
+
+  function deleteNote(id) {
+    state.notes = state.notes.filter((n) => n.id !== id);
+    save();
+    render();
+  }
+
+  function focusNote(id) {
+    const card = document.querySelector('.note[data-id="' + id + '"] textarea');
+    if (!card) return;
+    card.closest(".note").scrollIntoView({ block: "nearest" });
+    card.focus();
+    card.setSelectionRange(card.value.length, card.value.length);
+  }
+
+  function selectNote(id) {
+    state._selected = id;
+    render();
+    focusNote(id);
+  }
+
+  function render() {
+    const tabs = $("tabs");
+    const img = $("img");
+    const stage = $("stage");
+    const empty = $("empty");
+    const notesEl = $("notes");
+    const emptyNotes = $("emptyNotes");
+    const count = $("count");
+    const pagebar = $("pagebar");
+    const pageLabel = $("pageLabel");
+
+    // tabs
+    tabs.innerHTML = "";
+    state.images.forEach((im) => {
+      const n = state.notes.filter((x) => x.image === im.name).length;
+      const b = document.createElement("button");
+      b.className = "tab" + (im.name === state.active ? " active" : "");
+      b.title = im.name;
+      b.innerHTML = '<span class="t-name"></span><span class="n">' + n + "</span>";
+      b.querySelector(".t-name").textContent = im.name;
+      b.onclick = () => { state.active = im.name; state._selected = null; render(); };
+      tabs.appendChild(b);
+    });
+
+    // stage
+    const im = activeImage();
+    if (!im) {
+      stage.hidden = true;
+      empty.hidden = false;
+      pagebar.hidden = true;
+      notesEl.innerHTML = "";
+      emptyNotes.hidden = false;
+      count.textContent = "0 条";
+      return;
+    }
+    empty.hidden = true;
+    stage.hidden = false;
+    pagebar.hidden = false;
+    pageLabel.value = im.label || "其他";
+    if (img.src !== im.url) img.src = im.url;
+    img.alt = im.name;
+    img.onload = () => { state.w = img.naturalWidth; state.h = img.naturalHeight; };
+
+    // pins
+    const pins = $("pins");
+    pins.innerHTML = "";
+    const list = notesFor(im.name);
+    list.forEach((note, index) => {
+      const cat = catOf(note.cat);
+      const el = document.createElement("div");
+      el.className = "pin " + cat.cls + (state._selected === note.id ? " selected" : "");
+      el.style.left = (note.x * 100) + "%";
+      el.style.top = (note.y * 100) + "%";
+      el.textContent = String(index + 1);
+      el.title = note.text || cat.label;
+      el.onclick = (e) => { e.stopPropagation(); selectNote(note.id); };
+      pins.appendChild(el);
+    });
+
+    // notes
+    notesEl.innerHTML = "";
+    list.forEach((note, index) => {
+      const cat = catOf(note.cat);
+      const card = document.createElement("div");
+      card.className = "note" + (state._selected === note.id ? " selected" : "");
+      card.dataset.id = note.id;
+
+      const head = document.createElement("div");
+      head.className = "note-head";
+      const badge = document.createElement("span");
+      badge.className = "badge " + cat.cls;
+      badge.textContent = String(index + 1);
+      head.appendChild(badge);
+
+      const sel = document.createElement("select");
+      CATS.forEach((c) => {
+        const o = document.createElement("option");
+        o.value = c.id;
+        o.textContent = c.label;
+        if (c.id === note.cat) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.onchange = () => { note.cat = sel.value; save(); render(); };
+      head.appendChild(sel);
+
+      const where = document.createElement("span");
+      where.className = "where";
+      where.textContent = Math.round(note.x * 100) + "%, " + Math.round(note.y * 100) + "%";
+      head.appendChild(where);
+      card.appendChild(head);
+
+      const ta = document.createElement("textarea");
+      ta.placeholder = "想改成什么样？例如：这个按钮挪到右上角，改成图标";
+      ta.value = note.text || "";
+      ta.oninput = () => { note.text = ta.value; save(); };
+      ta.onfocus = () => { state._selected = note.id; highlightOnly(); };
+      card.appendChild(ta);
+
+      const foot = document.createElement("div");
+      foot.className = "note-foot";
+      const del = document.createElement("button");
+      del.className = "note-del";
+      del.textContent = "删除这条";
+      del.onclick = () => deleteNote(note.id);
+      foot.appendChild(del);
+      card.appendChild(foot);
+
+      notesEl.appendChild(card);
+    });
+
+    emptyNotes.hidden = list.length > 0;
+    count.textContent = list.length + " 条";
+  }
+
+  function highlightOnly() {
+    document.querySelectorAll(".note").forEach((el) => {
+      el.classList.toggle("selected", Number(el.dataset.id) === state._selected);
+    });
+    document.querySelectorAll(".pin").forEach((el, i) => {
+      el.classList.toggle("selected", i === notesFor(state.active).findIndex((n) => n.id === state._selected));
+    });
+  }
+
+  function exportText() {
+    const lines = ["# UI 标注", ""];
+    if (!state.notes.length) {
+      return "（还没有标注）";
+    }
+    state.images.forEach((im) => {
+      const list = state.notes.filter((n) => n.image === im.name).sort((a, b) => a.id - b.id);
+      if (!list.length) return;
+      lines.push("## " + (im.label || "未指定页面") + " —— " + im.name + "（" + im.w + "×" + im.h + "）");
+      lines.push("坐标以左上角为原点，x 向右、y 向下，均为百分比。");
+      list.forEach((note, i) => {
+        const cat = catOf(note.cat);
+        const x = (note.x * 100).toFixed(1);
+        const y = (note.y * 100).toFixed(1);
+        lines.push((i + 1) + ". [" + cat.label + "] (" + x + "%, " + y + "%) " + (note.text.trim() || "（未填写备注）"));
+      });
+      lines.push("");
+    });
+    lines.push("请按以上标注修改对应界面的 Compose 布局。");
+    return lines.join("\n");
+  }
+
+  function copyText(text) {
+    const done = () => toast("已复制，发回对话即可");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text));
+    } else {
+      fallbackCopy(text);
+    }
+  }
+
+  function fallbackCopy(text) {
+    const ta = $("exportText");
+    ta.value = text;
+    $("exportDialog").showModal();
+    ta.focus();
+    ta.select();
+    try {
+      document.execCommand("copy");
+      toast("已复制");
+    } catch (e) {
+      toast("请手动全选复制");
+    }
+  }
+
+  function download() {
+    const text = exportText();
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "ui-annotations.md";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast("已下载 ui-annotations.md");
+  }
+
+  // ----- events -----
+  $("file").addEventListener("change", (e) => { handleFiles(e.target.files); e.target.value = ""; });
+
+  $("pageLabel").addEventListener("change", (e) => {
+    const im = activeImage();
+    if (im) im.label = e.target.value;
+  });
+
+  const drop = $("drop");
+  drop.addEventListener("click", () => $("file").click());
+  ["dragenter", "dragover"].forEach((ev) => {
+    document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); });
+  });
+  ["dragleave", "drop"].forEach((ev) => {
+    document.addEventListener(ev, (e) => {
+      e.preventDefault();
+      if (ev === "drop") handleFiles(e.dataTransfer.files);
+      drop.classList.remove("over");
+    });
+  });
+
+  document.addEventListener("paste", (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const files = items.filter((it) => it.type.startsWith("image/")).map((it) => it.getAsFile()).filter(Boolean);
+    if (files.length) { e.preventDefault(); handleFiles(files); }
+  });
+
+  $("stage").addEventListener("click", (e) => {
+    if (e.target.closest(".pin")) return;
+    const img = $("img");
+    const r = img.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    addNote(x, y);
+  });
+
+  $("copy").addEventListener("click", () => {
+    if (!state.notes.length) { toast("还没有标注"); return; }
+    copyText(exportText());
+  });
+  $("download").addEventListener("click", download);
+  $("clear").addEventListener("click", clearAll);
+  $("dlgCopy").addEventListener("click", () => { const ta = $("exportText"); ta.select(); document.execCommand("copy"); toast("已复制"); });
+  $("dlgClose").addEventListener("click", () => $("exportDialog").close());
+
+  // 测试钩子：用 dataURL 注入一张图片（不用于正常使用）
+  window.__annotateTest = function (dataUrl, name) {
+    const probe = new Image();
+    probe.onload = () => addImage(name || "test.png", dataUrl, probe.naturalWidth, probe.naturalHeight);
+    probe.src = dataUrl;
+  };
+  window.__annotateExport = exportText;
+
+  render();
+})();
+</script>
+</body>
+</html>

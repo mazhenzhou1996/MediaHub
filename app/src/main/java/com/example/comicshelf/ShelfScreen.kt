@@ -1,0 +1,940 @@
+package com.example.comicshelf
+
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import java.io.File
+
+private enum class ShelfSection(val title: String) {
+    COMIC("漫画"),
+    VIDEO("视频"),
+    NOVEL("小说"),
+    MUSIC("音乐")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences(PREFS_NAME, 0).also { migrateLegacyKeys(it) }
+    }
+    var folderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI, null)?.let(Uri::parse)) }
+    var videoFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_VIDEO, null)?.let(Uri::parse)) }
+    var novelFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_NOVEL, null)?.let(Uri::parse)) }
+    var musicFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_MUSIC, null)?.let(Uri::parse)) }
+    var showFolderDialog by rememberSaveable { mutableStateOf(false) }
+    var comics by remember { mutableStateOf(LibraryCache.loadComics(context)) }
+    val tagsByComic = remember { mutableStateMapOf<String, List<String>>() }
+    val authorByComic = remember { mutableStateMapOf<String, String>() }
+    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    // 用 URI 字符串保存导航状态：旋转屏幕或进程重建后能回到原来的详情/阅读页。
+    var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var readerUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var collectionKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var sectionName by rememberSaveable { mutableStateOf(ShelfSection.COMIC.name) }
+    val section = runCatching { ShelfSection.valueOf(sectionName) }.getOrDefault(ShelfSection.COMIC)
+    var loading by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var scanToken by remember { mutableStateOf(0) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    // 全局音乐播放器：切换页面后继续播放。
+    val musicPlayback = remember { MusicPlayback(context, prefs) }
+    var musicExpanded by rememberSaveable { mutableStateOf(false) }
+    DisposableEffect(musicPlayback) {
+        onDispose { musicPlayback.release() }
+    }
+    LaunchedEffect(musicPlayback.playing, musicPlayback.prepared) {
+        while (musicPlayback.prepared && musicPlayback.playing) {
+            musicPlayback.refreshPosition()
+            delay(500)
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP &&
+                !prefs.getBoolean("music_background_play", true)
+            ) {
+                musicPlayback.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun tagsFor(comic: Comic): List<String> = tagsByComic[canonicalComicId(comic.uri)].orEmpty()
+
+    fun authorFor(comic: Comic): String = authorByComic[canonicalComicId(comic.uri)].orEmpty()
+
+    fun updateTags(comic: Comic, newTags: List<String>) {
+        val cleaned = newTags.map(String::trim).filter { it.isNotEmpty() }.distinct()
+        val id = canonicalComicId(comic.uri)
+        tagsByComic[id] = cleaned
+        writeTags(prefs, comic.uri, cleaned)
+        val author = authorByComic[id].orEmpty()
+        scope.launch(Dispatchers.IO) {
+            MetaStore.write(context, comic.uri, comic.fileName, FileMeta(cleaned, author))
+        }
+    }
+
+    fun updateAuthor(comic: Comic, author: String) {
+        val id = canonicalComicId(comic.uri)
+        authorByComic[id] = author
+        scope.launch(Dispatchers.IO) {
+            MetaStore.write(
+                context,
+                comic.uri,
+                comic.fileName,
+                FileMeta(tagsByComic[id].orEmpty(), author)
+            )
+        }
+    }
+
+    fun pickFolder() {
+        openFolderPicker { uri ->
+            if (uri != null) {
+                folderUri = uri
+                prefs.edit().putString(KEY_FOLDER_URI, uri.toString()).apply()
+                scanToken++
+            }
+        }
+    }
+
+    fun pickMediaFolder(key: String, onPicked: (Uri) -> Unit) {
+        openFolderPicker { uri ->
+            if (uri != null) {
+                prefs.edit().putString(key, uri.toString()).apply()
+                onPicked(uri)
+            }
+        }
+    }
+
+    LaunchedEffect(folderUri, scanToken) {
+        val uri = folderUri ?: return@LaunchedEffect
+        loading = comics.isEmpty()
+        message = null
+        try {
+            val found = withContext(Dispatchers.IO) {
+                scanZipFiles(context, uri).also { list ->
+                    pruneCaches(context, list.map { it.key }.toSet())
+                }
+            }
+            comics = found
+            LibraryCache.saveComics(context, found)
+            tagsByComic.clear()
+            authorByComic.clear()
+            found.forEach {
+                val id = canonicalComicId(it.uri)
+                tagsByComic[id] = readTags(prefs, it.uri)
+                val meta = runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull()
+                if (meta != null) {
+                    if (meta.tags.isNotEmpty()) tagsByComic[id] = meta.tags
+                    if (meta.author.isNotBlank()) authorByComic[id] = meta.author
+                }
+            }
+            if (found.isEmpty()) message = "这个文件夹第一层没有 ZIP 文件。"
+        } catch (e: SecurityException) {
+            comics = emptyList()
+            tagsByComic.clear()
+            message = "没有访问该文件夹的权限，请重新选择文件夹。"
+        } catch (e: Exception) {
+            comics = emptyList()
+            tagsByComic.clear()
+            message = "扫描失败：${e.message ?: "未知错误"}"
+        } finally {
+            loading = false
+        }
+    }
+
+    val allTags = tagsByComic.values.flatten().distinct().sorted()
+    LaunchedEffect(allTags) {
+        // 标签被删除后，清掉已不存在的选中项。
+        selectedTags = selectedTags.intersect(allTags.toSet())
+    }
+
+    val needle = query.trim()
+    val groups = remember(comics) { groupComics(comics) }
+
+    fun comicMatches(comic: Comic): Boolean {
+        val comicTags = tagsFor(comic)
+        // 选中多个标签时取交集：必须同时拥有所选的每一个标签。
+        val tagMatches = selectedTags.isEmpty() || selectedTags.all { it in comicTags }
+        val textMatches = needle.isEmpty() ||
+            comic.name.contains(needle, ignoreCase = true) ||
+            comicTags.any { it.contains(needle, ignoreCase = true) }
+        return tagMatches && textMatches
+    }
+
+    // 合集内任意一部符合条件就显示整个合集。
+    val visibleGroups = groups.filter { group ->
+        group.name.contains(needle, ignoreCase = true) || group.comics.any(::comicMatches)
+    }
+
+    val readerComic = comics.firstOrNull { it.uri.toString() == readerUri }
+    if (readerComic != null) {
+        ComicReaderScreen(comic = readerComic, prefs = prefs, onBack = { readerUri = null })
+        return
+    }
+
+    val detailComic = comics.firstOrNull { it.uri.toString() == detailUri }
+    if (detailComic != null) {
+        ComicDetailScreen(
+            comic = detailComic,
+            tags = tagsFor(detailComic),
+            author = authorFor(detailComic),
+            onBack = { detailUri = null },
+            onRead = { readerUri = detailUri },
+            onAddTag = { updateTags(detailComic, tagsFor(detailComic) + it) },
+            onRemoveTag = { updateTags(detailComic, tagsFor(detailComic) - it) },
+            onEditAuthor = { updateAuthor(detailComic, it) }
+        )
+        return
+    }
+
+    val collectionGroup = groups.firstOrNull { it.key == collectionKey }
+    if (collectionGroup != null) {
+        ComicCollectionScreen(
+            group = collectionGroup,
+            tagsFor = ::tagsFor,
+            onBack = { collectionKey = null },
+            onOpenComic = { detailUri = it.uri.toString() }
+        )
+        return
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.width(280.dp), drawerShape = RectangleShape) {
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    "主菜单",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                NavigationDrawerItem(
+                    label = { Text("文件夹") },
+                    selected = false,
+                    onClick = {
+                        showFolderDialog = true
+                        scope.launch { drawerState.close() }
+                    },
+                    shape = RectangleShape, modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+                ShelfSection.entries.forEach { item ->
+                    NavigationDrawerItem(
+                        label = { Text(item.title) },
+                        selected = !showSettingsScreen && section == item,
+                        onClick = {
+                            sectionName = item.name
+                            showSettingsScreen = false
+                            scope.launch { drawerState.close() }
+                        },
+                        shape = RectangleShape, modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                NavigationDrawerItem(
+                    label = { Text("设置") },
+                    selected = showSettingsScreen,
+                    onClick = {
+                        showSettingsScreen = true
+                        scope.launch { drawerState.close() }
+                    },
+                    shape = RectangleShape, modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
+        }
+    ) {
+        if (showSettingsScreen) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("设置", fontWeight = FontWeight.Bold) },
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "主菜单")
+                            }
+                        }
+                    )
+                }
+            ) { padding ->
+                ShelfSettingsContent(prefs = prefs, modifier = Modifier.padding(padding))
+            }
+        } else if (section != ShelfSection.COMIC) {
+            when (section) {
+                ShelfSection.VIDEO -> VideoSection(
+                    folderUri = videoFolderUri,
+                    onPickFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_VIDEO) { videoFolderUri = it }
+                    },
+                    onMenu = { scope.launch { drawerState.open() } }
+                )
+                ShelfSection.NOVEL -> NovelSection(
+                    folderUri = novelFolderUri,
+                    onPickFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_NOVEL) { novelFolderUri = it }
+                    },
+                    onMenu = { scope.launch { drawerState.open() } }
+                )
+                ShelfSection.MUSIC -> MusicSection(
+                    folderUri = musicFolderUri,
+                    onPickFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_MUSIC) { musicFolderUri = it }
+                    },
+                    onMenu = { scope.launch { drawerState.open() } },
+                    playback = musicPlayback
+                )
+                else -> Unit
+            }
+        } else {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("漫画（${visibleGroups.size}）", fontWeight = FontWeight.Bold) },
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "主菜单")
+                            }
+                        },
+                        actions = {
+                            TextButton(onClick = { scanToken++ }) { Text("重新扫描") }
+                        }
+                    )
+                }
+            ) { padding ->
+                if (folderUri == null) {
+                    Box(
+                        Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("选择一个包含多个 ZIP 漫画的文件夹", style = MaterialTheme.typography.bodyLarge)
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = { pickFolder() }, shape = RectangleShape) { Text("选择漫画文件夹") }
+                        }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+                        if (comics.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = selectedTags.isEmpty(),
+                                        onClick = { selectedTags = emptySet() },
+                                        label = { Text(ALL_TAGS) }, shape = RectangleShape
+                                    )
+                                    allTags.forEach { tag ->
+                                        val selected = tag in selectedTags
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                selectedTags = if (selected) selectedTags - tag else selectedTags + tag
+                                            },
+                                            label = { Text(tag) }, shape = RectangleShape
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    searchOpen = !searchOpen
+                                    if (!searchOpen) query = ""
+                                }) {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = "搜索",
+                                        tint = if (searchOpen || query.isNotEmpty()) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            if (searchOpen) {
+                                OutlinedTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    placeholder = { Text("搜索漫画或标签") },
+                                    trailingIcon = {
+                                        if (query.isNotEmpty()) {
+                                            TextButton(onClick = { query = "" }) { Text("清除") }
+                                        }
+                                    }
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        message?.let {
+                            Text(
+                                it,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+
+                        val emptyText = when {
+                            loading -> null
+                            comics.isEmpty() -> null
+                            visibleGroups.isEmpty() -> "没有匹配的漫画。"
+                            else -> null
+                        }
+                        if (emptyText != null) {
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                                val portrait = maxWidth < maxHeight
+                                if (portrait) {
+                                    // 竖屏：一行 4 个，向下滚动显示更多。
+                                    val gap = 16.dp
+                                    val cellWidth = (maxWidth - gap * 3) / 4
+                                    val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(4),
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.spacedBy(gap),
+                                        horizontalArrangement = Arrangement.spacedBy(gap),
+                                        contentPadding = PaddingValues(bottom = 28.dp)
+                                    ) {
+                                        items(visibleGroups, key = { it.key }) { group ->
+                                            if (group.isCollection) {
+                                                ComicGroupCard(
+                                                    group = group,
+                                                    maxCover = maxCover,
+                                                    onOpen = { collectionKey = group.key }
+                                                )
+                                            } else {
+                                                val comic = group.first
+                                                ComicCard(
+                                                    comic = comic,
+                                                    cover = coverFile(context, comic),
+                                                    maxCover = maxCover,
+                                                    onOpen = { detailUri = comic.uri.toString() }
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    // 横屏：一行 6 个、一页 2 行，左右翻页。
+                                    PagedShelfGrid(
+                                        items = visibleGroups,
+                                        columns = 6,
+                                        rowsPerPage = 2,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) { group, maxCover ->
+                                        if (group.isCollection) {
+                                            ComicGroupCard(
+                                                group = group,
+                                                maxCover = maxCover,
+                                                onOpen = { collectionKey = group.key }
+                                            )
+                                        } else {
+                                            val comic = group.first
+                                            ComicCard(
+                                                comic = comic,
+                                                cover = coverFile(context, comic),
+                                                maxCover = maxCover,
+                                                onOpen = { detailUri = comic.uri.toString() }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+        // 离开音乐页时，右下角显示悬浮播放器（小方块 → 展开为暂停/叉号）。
+        if (musicPlayback.track != null &&
+            (showSettingsScreen || section != ShelfSection.MUSIC)
+        ) {
+            MusicFloatingPlayer(
+                playback = musicPlayback,
+                expanded = musicExpanded,
+                onExpand = { musicExpanded = true },
+                onCollapse = { musicExpanded = false },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp)
+            )
+        }
+    }
+
+    if (showFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            title = { Text("选择文件夹") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FolderDialogRow("漫画", folderLabel(folderUri)) {
+                        showFolderDialog = false
+                        pickFolder()
+                    }
+                    FolderDialogRow("视频", folderLabel(videoFolderUri)) {
+                        showFolderDialog = false
+                        pickMediaFolder(KEY_FOLDER_URI_VIDEO) { videoFolderUri = it }
+                    }
+                    FolderDialogRow("小说", folderLabel(novelFolderUri)) {
+                        showFolderDialog = false
+                        pickMediaFolder(KEY_FOLDER_URI_NOVEL) { novelFolderUri = it }
+                    }
+                    FolderDialogRow("音乐", folderLabel(musicFolderUri)) {
+                        showFolderDialog = false
+                        pickMediaFolder(KEY_FOLDER_URI_MUSIC) { musicFolderUri = it }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFolderDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+}
+
+/** 显示文件夹路径的最后一段，便于在弹窗里确认当前选择。 */
+private fun folderLabel(uri: Uri?): String {
+    if (uri == null) return "未选择"
+    val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: uri.toString()
+    return id.substringAfter(':', id).ifBlank { id }
+}
+
+@Composable
+private fun FolderDialogRow(title: String, current: String, onPick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(
+                current,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        TextButton(onClick = onPick) { Text("选择") }
+    }
+}
+
+@Composable
+private fun ShelfSettingsContent(
+    prefs: android.content.SharedPreferences,
+    modifier: Modifier = Modifier
+) {
+    var moduleName by rememberSaveable { mutableStateOf(ShelfSection.COMIC.name) }
+    val module = runCatching { ShelfSection.valueOf(moduleName) }.getOrDefault(ShelfSection.COMIC)
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ShelfSection.entries.forEach { item ->
+                FilterChip(
+                    selected = module == item,
+                    onClick = { moduleName = item.name },
+                    label = { Text(item.title) }, shape = RectangleShape
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        when (module) {
+            ShelfSection.COMIC -> ComicSettings(prefs)
+            ShelfSection.VIDEO -> VideoSettings(prefs)
+            ShelfSection.NOVEL -> NovelSettings(prefs)
+            ShelfSection.MUSIC -> MusicSettings(prefs)
+        }
+    }
+}
+
+@Composable
+private fun ComicSettings(prefs: android.content.SharedPreferences) {
+    var orientationMode by remember { mutableStateOf(prefs.getString("reader_orientation", "portrait") ?: "portrait") }
+    var scaleMode by remember { mutableStateOf(prefs.getString("reader_scale_mode", "fit") ?: "fit") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("漫画观看页", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+
+        Text("屏幕方向", style = MaterialTheme.typography.titleSmall)
+        SettingsOption("竖屏", orientationMode == "portrait") {
+            orientationMode = "portrait"
+            prefs.edit().putString("reader_orientation", "portrait").apply()
+        }
+        SettingsOption("横屏", orientationMode == "landscape") {
+            orientationMode = "landscape"
+            prefs.edit().putString("reader_orientation", "landscape").apply()
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+        Text("缩放方式", style = MaterialTheme.typography.titleSmall)
+        SettingsOption("符合屏幕", scaleMode == "fit") {
+            scaleMode = "fit"
+            prefs.edit().putString("reader_scale_mode", "fit").apply()
+        }
+        SettingsOption("符合宽度", scaleMode == "width") {
+            scaleMode = "width"
+            prefs.edit().putString("reader_scale_mode", "width").apply()
+        }
+        SettingsOption("符合高度", scaleMode == "height") {
+            scaleMode = "height"
+            prefs.edit().putString("reader_scale_mode", "height").apply()
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "说明：这里只设置漫画观看页的默认方向和缩放方式；应用其他页面跟随系统横竖屏。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun VideoSettings(prefs: android.content.SharedPreferences) {
+    var orientationMode by remember { mutableStateOf(prefs.getString("video_orientation", "system") ?: "system") }
+    var rememberPosition by remember { mutableStateOf(prefs.getBoolean("remember_position_video", true)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("视频播放页", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+
+        Text("屏幕方向", style = MaterialTheme.typography.titleSmall)
+        SettingsOption("跟随系统", orientationMode == "system") {
+            orientationMode = "system"
+            prefs.edit().putString("video_orientation", "system").apply()
+        }
+        SettingsOption("竖屏", orientationMode == "portrait") {
+            orientationMode = "portrait"
+            prefs.edit().putString("video_orientation", "portrait").apply()
+        }
+        SettingsOption("横屏", orientationMode == "landscape") {
+            orientationMode = "landscape"
+            prefs.edit().putString("video_orientation", "landscape").apply()
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+        SettingsSwitch("记忆播放位置", rememberPosition) {
+            rememberPosition = it
+            prefs.edit().putBoolean("remember_position_video", it).apply()
+        }
+    }
+}
+
+@Composable
+private fun NovelSettings(prefs: android.content.SharedPreferences) {
+    var fontSize by remember { mutableStateOf(prefs.getFloat("novel_font_size", 18f)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("小说阅读页", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+
+        Text("字号", style = MaterialTheme.typography.titleSmall)
+        SettingsOption("小", fontSize <= 16f) {
+            fontSize = 16f
+            prefs.edit().putFloat("novel_font_size", 16f).apply()
+        }
+        SettingsOption("标准", fontSize > 16f && fontSize < 20f) {
+            fontSize = 18f
+            prefs.edit().putFloat("novel_font_size", 18f).apply()
+        }
+        SettingsOption("大", fontSize >= 20f) {
+            fontSize = 22f
+            prefs.edit().putFloat("novel_font_size", 22f).apply()
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "说明：阅读页里也可以随时用 A- / A+ 调整字号。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun MusicSettings(prefs: android.content.SharedPreferences) {
+    var backgroundPlay by remember { mutableStateOf(prefs.getBoolean("music_background_play", true)) }
+    var autoNext by remember { mutableStateOf(prefs.getBoolean("music_auto_next", true)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("音乐播放", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(4.dp))
+
+        SettingsSwitch("后台播放", backgroundPlay) {
+            backgroundPlay = it
+            prefs.edit().putBoolean("music_background_play", it).apply()
+        }
+        SettingsSwitch("自动播放下一首", autoNext) {
+            autoNext = it
+            prefs.edit().putBoolean("music_auto_next", it).apply()
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Switch(checked = checked, onCheckedChange = onChange)
+        Spacer(Modifier.width(12.dp))
+        Text(label)
+    }
+}
+
+@Composable
+private fun SettingsOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Spacer(Modifier.width(8.dp))
+        Text(label)
+    }
+}
+
+@Composable
+internal fun ComicCard(
+    comic: Comic,
+    cover: File,
+    maxCover: DpSize,
+    onOpen: () -> Unit
+) {
+    val context = LocalContext.current
+    var coverReady by remember(comic.key) { mutableStateOf(cover.isFile) }
+    var pageCount by remember(comic.key) { mutableStateOf(cachedPageCount(context, comic)) }
+
+    // 封面按需生成：只有卡片真正显示时才读 ZIP，避免首次扫描复制整库文件。
+    LaunchedEffect(comic.key) {
+        if (!coverReady) {
+            withContext(Dispatchers.IO) { runCatching { ensureCover(context, comic) } }
+            coverReady = cover.isFile
+        }
+        if (pageCount == null) {
+            pageCount = withContext(Dispatchers.IO) {
+                runCatching { probeComic(context, comic) }.getOrNull()
+            }
+        }
+    }
+
+    val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
+    val coverHeight = coverWidth / 0.72f
+
+    Column(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier
+                .width(coverWidth)
+                .height(coverHeight)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "ZIP",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (coverReady && cover.isFile) {
+                AsyncImage(
+                    model = cover,
+                    contentDescription = comic.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+            pageCount?.let { count ->
+                Surface(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.82f),
+                    shape = RectangleShape
+                ) {
+                    Text(
+                        "${count}P",
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.inverseOnSurface
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            comic.name,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+/**
+ * 合集卡片：一个主封面，右侧露出其他 3 部的封面边。
+ * 点进入合集列表，再点某一部进入该部的详情页。
+ */
+@Composable
+private fun ComicGroupCard(
+    group: ComicGroup,
+    maxCover: DpSize,
+    onOpen: () -> Unit
+) {
+    val context = LocalContext.current
+    val members = remember(group.key) { group.comics.take(4) }
+    val files = remember(group.key) { members.map { coverFile(context, it) } }
+    var ready by remember(group.key) { mutableStateOf(files.all { it.isFile }) }
+
+    LaunchedEffect(group.key) {
+        if (!ready) {
+            withContext(Dispatchers.IO) { members.forEach { runCatching { ensureCover(context, it) } } }
+            ready = true
+        }
+    }
+
+    val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
+    val coverHeight = coverWidth / 0.72f
+    val peek = 5.dp
+    // 最多露出 3 部，主封面相应变窄，给右侧的封面边留出位置。
+    val backCount = (files.size - 1).coerceAtLeast(0)
+    val mainWidth = coverWidth - peek * backCount
+
+    Column(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+            Box(Modifier.width(coverWidth).height(coverHeight)) {
+                // 从最靠右的一部画起，依次被前面的封面压住，只在右侧露出一条边。
+                for (index in backCount downTo 1) {
+                    Box(
+                        Modifier
+                            .width(mainWidth + peek * index)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        if (ready && files[index].isFile) {
+                            AsyncImage(
+                                model = files[index],
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.CenterEnd
+                            )
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .width(mainWidth)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "ZIP",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (ready && files[0].isFile) {
+                        AsyncImage(
+                            model = files[0],
+                            contentDescription = group.name,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.82f),
+                    shape = RectangleShape
+                ) {
+                    Text(
+                        "${group.comics.size}部",
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.inverseOnSurface
+                    )
+                }
+            }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            group.name,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}

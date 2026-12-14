@@ -1,0 +1,23 @@
+# Gradle
+.gradle/
+.kotlin/
+build/
+app/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+.local/
+captures/
+
+# 本机 SDK 路径
+local.properties
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 本地测试产物
+shots/
+emu-log.txt

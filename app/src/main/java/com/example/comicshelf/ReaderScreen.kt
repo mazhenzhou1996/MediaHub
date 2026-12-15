@@ -40,6 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
@@ -103,11 +105,24 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         window?.statusBarColor = Color.Black.toArgb()
         window?.navigationBarColor = Color.Black.toArgb()
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            window?.navigationBarDividerColor = Color.Transparent.toArgb()
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window?.isNavigationBarContrastEnforced = false
+        }
         controller?.isAppearanceLightStatusBars = false
         controller?.isAppearanceLightNavigationBars = false
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
             window?.statusBarColor = Color.White.toArgb()
             window?.navigationBarColor = Color.White.toArgb()
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                window?.isNavigationBarContrastEnforced = true
+            }
             controller?.isAppearanceLightStatusBars = true
             controller?.isAppearanceLightNavigationBars = true
         }

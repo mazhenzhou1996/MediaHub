@@ -150,19 +150,27 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
-    // 漫画顶栏是蓝色，状态栏图标改用浅色；离开漫画页后恢复深色图标。
-    DisposableEffect(Unit) {
+    // 漫画顶栏是蓝色，状态栏图标改用浅色；进入全屏阅读器时把系统栏控制权交给阅读器。
+    val comicBarsActive = readerUri == null
+    DisposableEffect(comicBarsActive) {
         val activityWindow = (context as? android.app.Activity)?.window
         val controller = activityWindow?.let {
             androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
         }
-        controller?.isAppearanceLightStatusBars = false
-        // 底部系统导航条直接使用书架蓝，避免浅色系统条破坏整体效果。
-        activityWindow?.navigationBarColor = android.graphics.Color.rgb(0x2F, 0x6B, 0xD8)
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            activityWindow?.isNavigationBarContrastEnforced = false
+        if (comicBarsActive) {
+            controller?.isAppearanceLightStatusBars = false
+            // 底部系统导航条直接使用书架蓝，避免浅色系统条破坏整体效果。
+            activityWindow?.navigationBarColor = android.graphics.Color.rgb(0x2F, 0x6B, 0xD8)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                activityWindow?.isNavigationBarContrastEnforced = false
+            }
+            controller?.isAppearanceLightNavigationBars = false
+        } else {
+            activityWindow?.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                activityWindow?.isNavigationBarContrastEnforced = false
+            }
         }
-        controller?.isAppearanceLightNavigationBars = false
         onDispose {
             controller?.isAppearanceLightStatusBars = true
             controller?.isAppearanceLightNavigationBars = true

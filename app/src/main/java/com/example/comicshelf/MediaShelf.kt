@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -144,6 +145,7 @@ internal fun MediaShelfScreen(
 
     if (woodStyle) {
         NovelWoodShelf(
+            kind = kind,
             items = orderedItems,
             allTags = allTags,
             selectedTags = selectedTags,
@@ -599,7 +601,7 @@ internal fun MediaDetailScreen(
     BackHandler { onBack() }
 
     DisposableEffect(kind) {
-        if (kind == MediaKind.NOVEL) {
+        if (kind == MediaKind.NOVEL || kind == MediaKind.VIDEO) {
             val activityWindow = (context as? android.app.Activity)?.window
             val controller = activityWindow?.let {
                 androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
@@ -678,12 +680,12 @@ internal fun MediaDetailScreen(
     }
 
     val detailWood = painterResource(R.drawable.shelf_wood)
-    val novelDetailStyle = kind == MediaKind.NOVEL
+    val woodDetailStyle = kind == MediaKind.NOVEL || kind == MediaKind.VIDEO
     Scaffold(
-        containerColor = if (novelDetailStyle) ShelfWood else MaterialTheme.colorScheme.background,
+        containerColor = if (woodDetailStyle) ShelfWood else MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = if (novelDetailStyle) {
+                colors = if (woodDetailStyle) {
                     TopAppBarDefaults.topAppBarColors(
                         containerColor = ShelfBarBlue,
                         titleContentColor = Color.White,
@@ -696,7 +698,7 @@ internal fun MediaDetailScreen(
                 navigationIcon = {
                     TextButton(
                         onClick = onBack,
-                        colors = if (novelDetailStyle) {
+                        colors = if (woodDetailStyle) {
                             ButtonDefaults.textButtonColors(contentColor = Color.White)
                         } else {
                             ButtonDefaults.textButtonColors()
@@ -713,7 +715,7 @@ internal fun MediaDetailScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .then(
-                    if (novelDetailStyle) {
+                    if (woodDetailStyle) {
                         Modifier.drawBehind { with(detailWood) { draw(size) } }
                     } else {
                         Modifier
@@ -768,8 +770,8 @@ internal fun MediaDetailScreen(
                         .width(coverWidth)
                         .aspectRatio(detailAspect)
                         .then(
-                            if (novelDetailStyle) {
-                                Modifier
+                            when {
+                                kind == MediaKind.NOVEL -> Modifier
                                     .shadow(9.dp, RectangleShape)
                                     .background(
                                         Brush.verticalGradient(
@@ -779,8 +781,10 @@ internal fun MediaDetailScreen(
                                     )
                                     .border(1.dp, Color(0x552F6BD8), RectangleShape)
                                     .padding(horizontal = 22.dp, vertical = 24.dp)
-                            } else {
-                                Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                                kind == MediaKind.VIDEO && woodDetailStyle -> Modifier
+                                    .shadow(9.dp, RectangleShape)
+                                    .background(Color(0xFF111111), RectangleShape)
+                                else -> Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                             }
                         ),
                     contentAlignment = Alignment.Center
@@ -810,7 +814,7 @@ internal fun MediaDetailScreen(
                             kind.placeholder,
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (woodDetailStyle) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
                         Text(
@@ -1028,9 +1032,93 @@ private fun WoodNovelCard(
         }
     }
 }
+@Composable
+private fun WoodVideoCard(
+    item: MediaItem,
+    landscapeImageH: androidx.compose.ui.unit.Dp,
+    portraitImageH: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val cardWood = painterResource(R.drawable.shelf_wood)
+    val cover = remember(item.key) { videoCoverFile(context, item) }
+    var coverReady by remember(item.key) { mutableStateOf(cover.isFile) }
+    var portrait by remember(item.key) { mutableStateOf(false) }
+
+    LaunchedEffect(item.key) {
+        withContext(Dispatchers.IO) {
+            if (!cover.isFile) {
+                runCatching { ensureVideoCover(context, item) }
+            }
+            coverReady = cover.isFile
+            val aspect = bitmapAspect(cover)
+            if (aspect != null) portrait = aspect < 0.95f
+        }
+    }
+
+    val imageH = if (portrait) portraitImageH else landscapeImageH
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind { with(cardWood) { draw(size) } }
+            .clickable(onClick = onClick)
+            .padding(top = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp)
+                .height(imageH)
+                .shadow(7.dp, RectangleShape)
+                .background(Color(0xFF111111)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (coverReady && cover.isFile) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(cover)
+                        .memoryCacheKey("${cover.absolutePath}:${cover.lastModified()}")
+                        .build(),
+                    contentDescription = item.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Text(
+                    "视频",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp
+                )
+            }
+        }
+        ShelfPlank(
+            Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+        ) {
+            Text(
+                item.name,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    shadow = Shadow(Color(0x66000000), blurRadius = 4f)
+                ),
+                fontWeight = FontWeight.Medium,
+                color = Color.White
+            )
+        }
+    }
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NovelWoodShelf(
+    kind: MediaKind,
     items: List<MediaItem>,
     allTags: List<String>,
     selectedTags: Set<String>,
@@ -1049,9 +1137,14 @@ private fun NovelWoodShelf(
     onOpen: (MediaItem) -> Unit
 ) {
     val gridState = rememberLazyGridState()
-    val scrolledAway by remember {
+    val videoGridState = rememberLazyStaggeredGridState()
+    val scrolledAway by remember(kind) {
         derivedStateOf {
-            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 40
+            if (kind == MediaKind.VIDEO) {
+                videoGridState.firstVisibleItemIndex > 0 || videoGridState.firstVisibleItemScrollOffset > 40
+            } else {
+                gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 40
+            }
         }
     }
 
@@ -1087,7 +1180,7 @@ private fun NovelWoodShelf(
                         navigationIconContentColor = Color.White,
                         actionIconContentColor = Color.White
                     ),
-                    title = { Text("小说（${items.size}）", fontWeight = FontWeight.Bold) },
+                    title = { Text("${kind.title}（${items.size}）", fontWeight = FontWeight.Bold) },
                     navigationIcon = {
                         IconButton(onClick = onMenu) {
                             Icon(Icons.Default.Menu, contentDescription = "主菜单")
@@ -1112,8 +1205,8 @@ private fun NovelWoodShelf(
     ) { padding ->
         if (folderUri == null) {
             MediaEmptyHint(
-                title = MediaKind.NOVEL.emptyTitle,
-                buttonText = MediaKind.NOVEL.emptyButton,
+                title = kind.emptyTitle,
+                buttonText = kind.emptyButton,
                 onPick = onPickFolder,
                 modifier = Modifier.padding(padding)
             )
@@ -1132,43 +1225,71 @@ private fun NovelWoodShelf(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        message ?: if (loading) "正在扫描小说…" else "还没有小说。",
+                        message ?: if (loading) "正在扫描${kind.title}…" else "还没有${kind.title}。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             } else {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val columns = 5
-                    val fillerCount = (columns - items.size % columns) % columns
-                    val cellWidth = maxWidth / columns
                     val topGap = 12.dp
                     val plankH = 52.dp
                     val shelfHeight = maxHeight - headerDp - navBarDp
-                    val coverH = if (maxWidth >= maxHeight) {
-                        ((shelfHeight - topGap * 2 - plankH * 2) / 2).coerceAtLeast(72.dp)
-                    } else {
-                        cellWidth / 0.72f
-                    }
-                    val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 18.dp)
-                    val maxCover = DpSize(coverW, coverH)
 
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Fixed(columns),
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(0.dp),
-                        horizontalArrangement = Arrangement.spacedBy(0.dp),
-                        contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
-                    ) {
-                        items(items, key = { it.key }) { item ->
-                            WoodNovelCard(
-                                name = item.name,
-                                maxCover = maxCover,
-                                onClick = { onOpen(item) }
-                            )
+                    if (kind == MediaKind.VIDEO) {
+                        val columns = 3
+                        // 横屏卡片首屏约两行；竖屏卡片高度按两个横屏卡位计算。
+                        val landscapeImageH =
+                            ((shelfHeight - topGap * 2 - plankH * 2) / 2).coerceAtLeast(80.dp)
+                        val portraitImageH =
+                            landscapeImageH * 2 + topGap + plankH
+
+                        LazyVerticalStaggeredGrid(
+                            state = videoGridState,
+                            columns = StaggeredGridCells.Fixed(columns),
+                            modifier = Modifier.fillMaxSize(),
+                            verticalItemSpacing = 0.dp,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                            contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
+                        ) {
+                            items(items, key = { it.key }) { item ->
+                                WoodVideoCard(
+                                    item = item,
+                                    landscapeImageH = landscapeImageH,
+                                    portraitImageH = portraitImageH,
+                                    onClick = { onOpen(item) }
+                                )
+                            }
                         }
-                        items(count = fillerCount) {
-                            EmptyShelfCell(maxCover)
+                    } else {
+                        val columns = 5
+                        val fillerCount = (columns - items.size % columns) % columns
+                        val cellWidth = maxWidth / columns
+                        val coverH = if (maxWidth >= maxHeight) {
+                            ((shelfHeight - topGap * 2 - plankH * 2) / 2).coerceAtLeast(72.dp)
+                        } else {
+                            cellWidth / 0.72f
+                        }
+                        val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 18.dp)
+                        val maxCover = DpSize(coverW, coverH)
+
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(columns),
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                            contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
+                        ) {
+                            items(items, key = { it.key }) { item ->
+                                WoodNovelCard(
+                                    name = item.name,
+                                    maxCover = maxCover,
+                                    onClick = { onOpen(item) }
+                                )
+                            }
+                            items(count = fillerCount) {
+                                EmptyShelfCell(maxCover)
+                            }
                         }
                     }
                 }
@@ -1233,7 +1354,7 @@ private fun NovelWoodShelf(
                             .padding(horizontal = 12.dp)
                             .padding(bottom = 8.dp),
                         singleLine = true,
-                        placeholder = { Text("搜索小说或标签") },
+                        placeholder = { Text("搜索${kind.title}或标签") },
                         trailingIcon = {
                             if (query.isNotEmpty()) {
                                 TextButton(onClick = { onQueryChange("") }) { Text("清除") }

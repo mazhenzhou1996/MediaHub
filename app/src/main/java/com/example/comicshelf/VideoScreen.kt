@@ -201,7 +201,8 @@ internal fun VideoSection(
             bumpViews(it)
             detailUri = it.uri.toString()
         },
-        viewsFor = ::viewsFor
+        viewsFor = ::viewsFor,
+        woodStyle = true
     )
 }
 
@@ -457,23 +458,12 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
             }
     }
 
-    // 播放页黑底，状态栏/导航栏切黑。
+    // 播放页沉浸式：隐藏顶部状态栏和底部导航栏，退出后交还给蓝色书架。
+    ImmersiveSystemBarsEffect(lightIconsAfterExit = false)
     val view = LocalView.current
     DisposableEffect(view) {
-        val window = (view.context as? android.app.Activity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        window?.statusBarColor = Color.Black.toArgb()
-        window?.navigationBarColor = Color.Black.toArgb()
-        controller?.isAppearanceLightStatusBars = false
-        controller?.isAppearanceLightNavigationBars = false
         view.keepScreenOn = true
-        onDispose {
-            view.keepScreenOn = false
-            window?.statusBarColor = Color.White.toArgb()
-            window?.navigationBarColor = Color.White.toArgb()
-            controller?.isAppearanceLightStatusBars = true
-            controller?.isAppearanceLightNavigationBars = true
-        }
+        onDispose { view.keepScreenOn = false }
     }
 
     LaunchedEffect(item.key, attempt) {

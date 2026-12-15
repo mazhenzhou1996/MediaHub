@@ -264,6 +264,9 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
     BackHandler(enabled = showToc) { showToc = false }
     BackHandler(enabled = showSearch) { showSearch = false }
 
+    // 小说阅读页同样全屏沉浸，加载阶段也不显示系统栏。
+    ImmersiveSystemBarsEffect(lightIconsAfterExit = false)
+
     val content = text
     if (content == null) {
         Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {

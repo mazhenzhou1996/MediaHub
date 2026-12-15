@@ -2,6 +2,9 @@ package com.example.comicshelf
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -11,7 +14,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
@@ -133,6 +140,33 @@ internal fun MediaShelfScreen(
         } else {
             onDispose { }
         }
+    }
+
+    if (woodStyle) {
+        NovelWoodShelf(
+            items = orderedItems,
+            allTags = allTags,
+            selectedTags = selectedTags,
+            onClearTags = { selectedTags = emptySet() },
+            onToggleTag = { tag ->
+                selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
+            },
+            query = query,
+            onQueryChange = { query = it },
+            searchOpen = searchOpen,
+            onToggleSearch = {
+                searchOpen = !searchOpen
+                if (!searchOpen) query = ""
+            },
+            loading = loading,
+            message = message,
+            folderUri = folderUri,
+            onMenu = onMenu,
+            onPickFolder = onPickFolder,
+            onRescan = onRescan,
+            onOpen = onOpen
+        )
+        return
     }
 
     Scaffold(
@@ -991,6 +1025,232 @@ private fun WoodNovelCard(
                 fontWeight = FontWeight.Medium,
                 color = Color.White
             )
+        }
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NovelWoodShelf(
+    items: List<MediaItem>,
+    allTags: List<String>,
+    selectedTags: Set<String>,
+    onClearTags: () -> Unit,
+    onToggleTag: (String) -> Unit,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    searchOpen: Boolean,
+    onToggleSearch: () -> Unit,
+    loading: Boolean,
+    message: String?,
+    folderUri: Uri?,
+    onMenu: () -> Unit,
+    onPickFolder: () -> Unit,
+    onRescan: () -> Unit,
+    onOpen: (MediaItem) -> Unit
+) {
+    val gridState = rememberLazyGridState()
+    val scrolledAway by remember {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 40
+        }
+    }
+
+    val density = LocalDensity.current
+    val statusBarDp = with(density) {
+        androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toDp()
+    }
+    val navBarDp = with(density) {
+        androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(density).toDp()
+    }
+    val fixedTopBarDp = 64.dp
+    var tagsHeightPx by remember { mutableIntStateOf(0) }
+    val tagsHeightDp = with(density) { tagsHeightPx.toDp() }
+    var headerDp by remember { mutableStateOf(statusBarDp + fixedTopBarDp) }
+    SideEffect {
+        if (!scrolledAway) {
+            headerDp = statusBarDp + fixedTopBarDp + tagsHeightDp
+        }
+    }
+
+    Scaffold(
+        containerColor = ShelfWood,
+        topBar = {
+            AnimatedVisibility(
+                visible = !scrolledAway,
+                enter = slideInVertically { -it },
+                exit = slideOutVertically { -it }
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = ShelfBarBlue,
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White
+                    ),
+                    title = { Text("小说（${items.size}）", fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(onClick = onMenu) {
+                            Icon(Icons.Default.Menu, contentDescription = "主菜单")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onToggleSearch) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "搜索名称或标签",
+                                tint = Color.White
+                            )
+                        }
+                        TextButton(
+                            onClick = onRescan,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                        ) { Text("重新扫描") }
+                    }
+                )
+            }
+        }
+    ) { padding ->
+        if (folderUri == null) {
+            MediaEmptyHint(
+                title = MediaKind.NOVEL.emptyTitle,
+                buttonText = MediaKind.NOVEL.emptyButton,
+                onPick = onPickFolder,
+                modifier = Modifier.padding(padding)
+            )
+        } else {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(ShelfWood)
+        ) {
+            if (items.isEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(top = headerDp, bottom = navBarDp)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        message ?: if (loading) "正在扫描小说…" else "还没有小说。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val columns = 5
+                    val fillerCount = (columns - items.size % columns) % columns
+                    val cellWidth = maxWidth / columns
+                    val topGap = 12.dp
+                    val plankH = 52.dp
+                    val shelfHeight = maxHeight - headerDp - navBarDp
+                    val coverH = if (maxWidth >= maxHeight) {
+                        ((shelfHeight - topGap * 2 - plankH * 2) / 2).coerceAtLeast(72.dp)
+                    } else {
+                        cellWidth / 0.72f
+                    }
+                    val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 18.dp)
+                    val maxCover = DpSize(coverW, coverH)
+
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(columns),
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
+                    ) {
+                        items(items, key = { it.key }) { item ->
+                            WoodNovelCard(
+                                name = item.name,
+                                maxCover = maxCover,
+                                onClick = { onOpen(item) }
+                            )
+                        }
+                        items(count = fillerCount) {
+                            EmptyShelfCell(maxCover)
+                        }
+                    }
+                }
+            }
+
+            if (loading) {
+                LinearProgressIndicator(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(top = headerDp)
+                )
+            }
+
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(top = statusBarDp + fixedTopBarDp)
+                    .onSizeChanged { size ->
+                        if (size.height > 0) tagsHeightPx = size.height
+                    }
+                    .clipToBounds()
+                    .then(if (scrolledAway) Modifier.height(0.dp) else Modifier)
+                    .background(Color.White)
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedTags.isEmpty(),
+                            onClick = onClearTags,
+                            label = { Text(ALL_TAGS) },
+                            shape = RectangleShape
+                        )
+                        allTags.forEach { tag ->
+                            FilterChip(
+                                selected = tag in selectedTags,
+                                onClick = { onToggleTag(tag) },
+                                label = { Text(tag) },
+                                shape = RectangleShape
+                            )
+                        }
+                    }
+                }
+
+                if (searchOpen) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 8.dp),
+                        singleLine = true,
+                        placeholder = { Text("搜索小说或标签") },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                TextButton(onClick = { onQueryChange("") }) { Text("清除") }
+                            }
+                        }
+                    )
+                }
+            }
+
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(navBarDp)
+                    .background(ShelfBarBlue)
+            )
+        }
         }
     }
 }

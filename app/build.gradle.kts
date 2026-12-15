@@ -10,10 +10,12 @@ android {
         applicationId = "com.example.comicshelf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.3.1"
         // 应用名：桌面图标下直接显示 Mediary（带版本号会被系统截断）
         resValue("string", "app_name", "Mediary")
+        // VLC 自带多套 ABI，只保留常见的三种，避免安装包过大。
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -32,5 +34,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // LibVLC：AVI/WMV/FLV/RMVB/MKV 等系统解码器不支持的容器都能播
+    implementation("org.videolan.android:libvlc-all:3.6.5")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -608,20 +608,18 @@ internal fun MediaDetailScreen(
                             else -> "时长：" + (durationMs?.let { formatDuration(it) } ?: "读取中…")
                         },
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "标签",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.titleMedium
                     )
                     if (tags.isEmpty()) {
                         Text(
                             "未添加标签",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {

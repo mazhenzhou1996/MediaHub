@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -82,7 +84,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanToken by remember { mutableStateOf(0) }
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var menuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     // 全局音乐播放器：切换页面后继续播放。
@@ -281,61 +283,15 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-        drawerState = drawerState,
-        // 四边都不接受侧滑：边缘右划会误开主菜单，和阅读器的翻页/系统返回手势冲突。
-        gesturesEnabled = false,
-        drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(280.dp), drawerShape = RectangleShape) {
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    "主菜单",
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                NavigationDrawerItem(
-                    label = { Text("文件夹") },
-                    selected = false,
-                    onClick = {
-                        showFolderDialog = true
-                        scope.launch { drawerState.close() }
-                    },
-                    shape = RectangleShape, modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-                ShelfSection.entries.forEach { item ->
-                    NavigationDrawerItem(
-                        label = { Text(item.title) },
-                        selected = !showSettingsScreen && section == item,
-                        onClick = {
-                            sectionName = item.name
-                            showSettingsScreen = false
-                            scope.launch { drawerState.close() }
-                        },
-                        shape = RectangleShape, modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                    )
-                }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                NavigationDrawerItem(
-                    label = { Text("设置") },
-                    selected = showSettingsScreen,
-                    onClick = {
-                        showSettingsScreen = true
-                        scope.launch { drawerState.close() }
-                    },
-                    shape = RectangleShape, modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-                )
-            }
-        }
-    ) {
+        // 主菜单改成"展开式浮层"：点菜单按钮展开，点浮层外面任意位置收起。
+        Box(Modifier.fillMaxSize()) {
         if (showSettingsScreen) {
             Scaffold(
                 topBar = {
                     TopAppBar(
                         title = { Text("设置", fontWeight = FontWeight.Bold) },
                         navigationIcon = {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            IconButton(onClick = { menuOpen = true }) {
                                 Icon(Icons.Default.Menu, contentDescription = "主菜单")
                             }
                         }
@@ -351,21 +307,21 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                     onPickFolder = {
                         pickMediaFolder(KEY_FOLDER_URI_VIDEO) { videoFolderUri = it }
                     },
-                    onMenu = { scope.launch { drawerState.open() } }
+                    onMenu = { menuOpen = true }
                 )
                 ShelfSection.NOVEL -> NovelSection(
                     folderUri = novelFolderUri,
                     onPickFolder = {
                         pickMediaFolder(KEY_FOLDER_URI_NOVEL) { novelFolderUri = it }
                     },
-                    onMenu = { scope.launch { drawerState.open() } }
+                    onMenu = { menuOpen = true }
                 )
                 ShelfSection.MUSIC -> MusicSection(
                     folderUri = musicFolderUri,
                     onPickFolder = {
                         pickMediaFolder(KEY_FOLDER_URI_MUSIC) { musicFolderUri = it }
                     },
-                    onMenu = { scope.launch { drawerState.open() } },
+                    onMenu = { menuOpen = true },
                     playback = musicPlayback
                 )
                 else -> Unit
@@ -376,7 +332,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                     TopAppBar(
                         title = { Text("漫画（${visibleGroups.size}）", fontWeight = FontWeight.Bold) },
                         navigationIcon = {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            IconButton(onClick = { menuOpen = true }) {
                                 Icon(Icons.Default.Menu, contentDescription = "主菜单")
                             }
                         },
@@ -585,6 +541,56 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                 onCollapse = { musicExpanded = false },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp)
             )
+        }
+
+        // ===== 主菜单浮层 =====
+        // 点菜单按钮从左侧展开；点菜单外任意区域（遮罩）收起，不再需要划动切换。
+        if (menuOpen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { menuOpen = false }
+            )
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(300.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 8.dp
+            ) {
+                Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
+                    Text(
+                        "主菜单",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    HorizontalDivider()
+                    MenuRow("文件夹", false) {
+                        showFolderDialog = true
+                        menuOpen = false
+                    }
+                    ShelfSection.entries.forEach { entry ->
+                        MenuRow(
+                            text = entry.title,
+                            selected = !showSettingsScreen && section == entry
+                        ) {
+                            sectionName = entry.name
+                            showSettingsScreen = false
+                            menuOpen = false
+                        }
+                    }
+                    HorizontalDivider()
+                    MenuRow("设置", showSettingsScreen) {
+                        showSettingsScreen = true
+                        menuOpen = false
+                    }
+                }
+            }
         }
     }
 
@@ -1018,5 +1024,22 @@ private fun ComicGroupCard(
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium
         )
+    }
+}
+
+/** 主菜单浮层里的一行。 */
+@Composable
+private fun MenuRow(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .background(
+                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+            )
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
     }
 }

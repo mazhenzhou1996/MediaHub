@@ -169,7 +169,7 @@ internal fun ComicDetailScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (author.isBlank()) "作者：未填写" else "作者：$author",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         TextButton(onClick = { authorEditorOpen = true }) { Text("编辑") }
@@ -178,15 +178,15 @@ internal fun ComicDetailScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "无法读取漫画，请检查 ZIP 文件",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.error
                             )
                             TextButton(onClick = { retryToken++ }) { Text("重试") }
                         }
                     } else {
                         Text(
-                            if (pageCount != null) "${pageCount}P" else "读取中…",
-                            style = MaterialTheme.typography.bodyLarge,
+                            if (pageCount != null) "共 ${pageCount}P" else "读取中…",
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -194,13 +194,12 @@ internal fun ComicDetailScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "标签",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.titleMedium
                     )
                     if (tags.isEmpty()) {
                         Text(
                             "未添加标签",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {

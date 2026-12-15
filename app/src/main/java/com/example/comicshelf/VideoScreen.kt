@@ -1,16 +1,12 @@
 package com.example.comicshelf
 
-import android.graphics.SurfaceTexture
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.widget.Toast
 import androidx.compose.foundation.text.selection.SelectionContainer
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.view.Surface
-import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -263,6 +263,77 @@ private fun VideoCard(item: MediaItem, onOpen: () -> Unit) {
     }
 }
 
+/**
+ * 视频解码引擎：用 LibVLC 软/硬解，AVI、WMV、FLV、RMVB、MKV 这些系统 MediaPlayer 放不了的容器也能播。
+ * 对外保持和原来 MediaPlayer 差不多的调用方式，方便界面层不用大改。
+ */
+internal class VlcEngine(private val context: Context) {
+    val libVlc = LibVLC(context.applicationContext, arrayListOf("--no-drop-late-frames", "--no-skip-frames"))
+    val player = MediaPlayer(libVlc)
+
+    var onPrepared: (() -> Unit)? = null
+    var onCompleted: (() -> Unit)? = null
+    var onFailed: ((String) -> Unit)? = null
+    var onSize: ((Int, Int) -> Unit)? = null
+    var onLengthChanged: ((Long) -> Unit)? = null
+
+    val currentPosition: Long get() = runCatching { player.time.coerceAtLeast(0L) }.getOrDefault(0L)
+    val duration: Long get() = runCatching { player.length.coerceAtLeast(0L) }.getOrDefault(0L)
+    val isPlaying: Boolean get() = runCatching { player.isPlaying }.getOrDefault(false)
+
+    init {
+        runCatching {
+            player.setEventListener { event ->
+                when (event.type) {
+                    MediaPlayer.Event.Playing -> onPrepared?.invoke()
+                    MediaPlayer.Event.EndReached -> onCompleted?.invoke()
+                    MediaPlayer.Event.LengthChanged -> onLengthChanged?.invoke(event.lengthChanged)
+                    MediaPlayer.Event.EncounteredError -> onFailed?.invoke("无法播放该视频（格式不支持）")
+                }
+            }
+        }
+    }
+
+    fun attach(layout: VLCVideoLayout) {
+        runCatching { player.attachViews(layout, null, false, false) }
+    }
+
+    private var pfd: android.os.ParcelFileDescriptor? = null
+
+    fun load(uri: Uri) {
+        // content:// 直接交给 VLC 打不开，先拿到文件描述符再让它按 fd 打开。
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IllegalStateException("无法打开视频文件")
+        pfd = descriptor
+        val media = Media(libVlc, descriptor.fileDescriptor)
+        runCatching { media.setHWDecoderEnabled(true, false) }
+        player.media = media
+        runCatching { media.release() }
+        player.play()
+    }
+
+    fun play() {
+        runCatching { player.play() }
+    }
+
+    fun pause() {
+        runCatching { player.pause() }
+    }
+
+    fun seekTo(ms: Int) {
+        runCatching { player.time = ms.coerceAtLeast(0).toLong() }
+    }
+
+    fun release() {
+        runCatching { player.stop() }
+        runCatching { player.detachViews() }
+        runCatching { player.release() }
+        runCatching { libVlc.release() }
+        runCatching { pfd?.close() }
+        pfd = null
+    }
+}
+
 @Composable
 internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -291,16 +362,15 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     var videoHeight by remember(item.key) { mutableIntStateOf(0) }
     var attempt by remember(item.key) { mutableIntStateOf(0) }
 
-    val player = remember(item.key) { MediaPlayer() }
+    val player = remember(item.key) { VlcEngine(context) }
     val audioManager = remember {
         context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
     }
-    var fdHolder by remember(item.key) { mutableStateOf<ParcelFileDescriptor?>(null) }
 
     fun persistProgress() {
         if (!prepared || !rememberPosition) return
-        val pos = runCatching { player.currentPosition }.getOrDefault(0)
-        val dur = runCatching { player.duration }.getOrDefault(0)
+        val pos = player.currentPosition.toInt()
+        val dur = player.duration.toInt()
         val value = if (dur > 0 && pos >= dur - 3000) 0L else pos.toLong()
         prefs.edit().putLong(progressKey, value).apply()
     }
@@ -308,8 +378,7 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     DisposableEffect(player) {
         onDispose {
             persistProgress()
-            runCatching { player.release() }
-            runCatching { fdHolder?.close() }
+            player.release()
         }
     }
 
@@ -371,57 +440,45 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
         finished = false
         durationMs = 0
         positionMs = 0
-        runCatching {
-            runCatching { player.reset() }
-            runCatching { fdHolder?.close() }
-            fdHolder = null
-            val descriptor = withContext(Dispatchers.IO) {
-                context.contentResolver.openFileDescriptor(item.uri, "r")
+        val resume = if (attempt == 0) savedPosition else 0L
+        player.onPrepared = {
+            durationMs = player.duration.toInt()
+            prepared = true
+            if (resume > 2000L && (durationMs <= 0 || resume < durationMs - 5000L)) {
+                player.seekTo(resume.toInt())
+                positionMs = resume.toInt()
             }
-            if (descriptor == null) {
-                error = "无法打开视频文件"
-                return@LaunchedEffect
-            }
-            fdHolder = descriptor
-            player.setAudioStreamType(AudioManager.STREAM_MUSIC)
-            player.setDataSource(descriptor.fileDescriptor)
-            player.setOnPreparedListener { mp ->
-                durationMs = mp.duration.coerceAtLeast(0)
-                prepared = true
-                val resume = if (attempt == 0) savedPosition else 0L
-                if (resume > 2000L && resume < durationMs - 5000L) {
-                    runCatching { mp.seekTo(resume.toInt()) }
-                    positionMs = resume.toInt()
-                }
-                runCatching { mp.start() }
-                playing = true
-            }
-            player.setOnVideoSizeChangedListener { _, width, height ->
-                if (width > 0 && height > 0) {
-                    videoWidth = width
-                    videoHeight = height
-                }
-            }
-            player.setOnCompletionListener {
-                playing = false
-                finished = true
-                controlsVisible = true
-                prefs.edit().putLong(progressKey, 0L).apply()
-            }
-            player.setOnErrorListener { _, _, _ ->
-                error = "无法播放该视频（格式不支持）"
-                playing = false
-                true
-            }
-            player.prepareAsync()
-        }.onFailure {
-            error = "无法播放该视频：${it.message ?: "未知错误"}"
+            playing = true
+            controlsVisible = true
         }
+        player.onLengthChanged = { length ->
+            if (length > 0) durationMs = length.toInt()
+        }
+        player.onSize = { width, height ->
+            videoWidth = width
+            videoHeight = height
+        }
+        player.onCompleted = {
+            playing = false
+            finished = true
+            controlsVisible = true
+            prefs.edit().putLong(progressKey, 0L).apply()
+        }
+        player.onFailed = { text ->
+            error = text
+            playing = false
+        }
+        runCatching { player.load(item.uri) }
+            .onFailure { error = "无法播放该视频：${it.message ?: "未知错误"}" }
     }
 
     LaunchedEffect(playing, prepared) {
         while (prepared && playing) {
-            positionMs = runCatching { player.currentPosition }.getOrDefault(positionMs)
+            positionMs = player.currentPosition.toInt()
+            if (durationMs <= 0) {
+                val d = player.duration
+                if (d > 0) durationMs = d.toInt()
+            }
             delay(500)
         }
     }
@@ -437,49 +494,31 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     fun togglePlay() {
         if (!prepared) return
         if (playing) {
-            runCatching { player.pause() }
+            player.pause()
             playing = false
             persistProgress()
         } else {
-            runCatching {
-                if (finished) {
-                    player.seekTo(0)
-                    finished = false
-                    positionMs = 0
-                }
-                player.start()
+            if (finished) {
+                player.seekTo(0)
+                finished = false
+                positionMs = 0
             }
+            player.play()
             playing = true
             controlsVisible = true
         }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        val videoModifier = if (videoWidth > 0 && videoHeight > 0) {
-            Modifier.aspectRatio(videoWidth.toFloat() / videoHeight.toFloat())
-        } else {
-            Modifier.fillMaxSize()
-        }
+        // LibVLC 负责把画面画到 VLCVideoLayout 里，自己处理黑边与比例。
         AndroidView(
             factory = { ctx ->
-                TextureView(ctx).apply {
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                            runCatching { player.setSurface(Surface(st)) }
-                        }
-
-                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
-
-                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            runCatching { player.setSurface(null) }
-                            return true
-                        }
-
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                    }
+                VLCVideoLayout(ctx).also { layout ->
+                    layout.setBackgroundColor(android.graphics.Color.BLACK)
+                    player.attach(layout)
                 }
             },
-            modifier = Modifier.align(Alignment.Center).then(videoModifier)
+            modifier = Modifier.fillMaxSize()
         )
 
         // 手势层：轻点显示/隐藏控制条；左半屏上下滑=音量、右半屏上下滑=亮度；左右滑=快退/快进。
@@ -795,8 +834,7 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                         onClick = {
                             runCatching { player.pause() }
                             playing = false
-                            val position = runCatching { player.currentPosition }
-                                .getOrDefault(positionMs)
+                            val position = player.currentPosition.toInt()
                             val ok = setVideoCover(context, item, position)
                             coverMessage = if (ok) "已把当前画面设为封面" else "设置封面失败"
                             showDrawer = false

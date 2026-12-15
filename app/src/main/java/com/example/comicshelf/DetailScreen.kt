@@ -25,6 +25,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +74,27 @@ internal fun ComicDetailScreen(
     var probeFailed by remember(comic.key) { mutableStateOf(false) }
 
     BackHandler { onBack() }
+
+    DisposableEffect(Unit) {
+        val activityWindow = (context as? android.app.Activity)?.window
+        val controller = activityWindow?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
+        }
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        activityWindow?.navigationBarColor = android.graphics.Color.rgb(0x2F, 0x6B, 0xD8)
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            activityWindow?.isNavigationBarContrastEnforced = false
+        }
+        onDispose {
+            activityWindow?.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                activityWindow?.isNavigationBarContrastEnforced = true
+            }
+            controller?.isAppearanceLightStatusBars = true
+            controller?.isAppearanceLightNavigationBars = true
+        }
+    }
 
     // 页数和封面都来自 ZIP 中央目录，通常瞬间完成；失败时给出明确提示而不是一直“读取中”。
     LaunchedEffect(comic.key, retryToken) {
@@ -123,20 +146,31 @@ internal fun ComicDetailScreen(
     }
 
     Scaffold(
+        containerColor = ShelfWood,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = ShelfBarBlue,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White
+                ),
                 title = { Text("漫画详情", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("返回") }
+                    TextButton(
+                        onClick = onBack,
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                    ) { Text("返回") }
                 }
             )
         }
     ) { padding ->
+        val detailWood = painterResource(R.drawable.shelf_wood)
         // 点空白处取消文字选中：改这个 key 会重建 SelectionContainer，选中状态随之清掉。
         var clearSelectionKey by remember { mutableIntStateOf(0) }
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
+                .drawBehind { with(detailWood) { draw(size) } }
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)

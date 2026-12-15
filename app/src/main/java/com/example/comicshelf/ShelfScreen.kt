@@ -157,7 +157,20 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
             androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
         }
         controller?.isAppearanceLightStatusBars = false
-        onDispose { controller?.isAppearanceLightStatusBars = true }
+        // 底部系统导航条直接使用书架蓝，避免浅色系统条破坏整体效果。
+        activityWindow?.navigationBarColor = android.graphics.Color.rgb(0x2F, 0x6B, 0xD8)
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            activityWindow?.isNavigationBarContrastEnforced = false
+        }
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            controller?.isAppearanceLightStatusBars = true
+            controller?.isAppearanceLightNavigationBars = true
+            activityWindow?.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                activityWindow?.isNavigationBarContrastEnforced = true
+            }
+        }
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -466,6 +479,9 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                         val statusBarDp = with(density) {
                             WindowInsets.statusBars.getTop(density).toDp()
                         }
+                        val navBarDp = with(density) {
+                            WindowInsets.navigationBars.getBottom(density).toDp()
+                        }
                         val fixedTopBarDp = 64.dp
                         var tagsHeightPx by remember { mutableStateOf(0) }
                         val measuredTagsDp = with(density) { tagsHeightPx.toDp() }
@@ -600,7 +616,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                 val portrait = maxWidth < maxHeight
                                 // 头部悬浮在网格上；封面按“屏幕高度 - 展开的头部”计算，保证首屏两行。
                                 // 头部收起时网格约束不变，因此不会产生跳动。
-                                val shelfHeight = maxHeight - headerDp
+                                val shelfHeight = maxHeight - headerDp - navBarDp
                                 val fillerCount = (5 - visibleGroups.size % 5) % 5
                                 if (portrait) {
                                     // 竖屏：一行 5 个，向下滚动显示更多。
@@ -613,7 +629,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerDp)
+                                        contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -655,7 +671,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerDp)
+                                        contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -1247,7 +1263,7 @@ private fun ComicGroupCard(
  * 画在每张卡片里，宽度铺满卡片，相邻卡片拼起来就是一整层。
  */
 @Composable
-private fun ShelfPlank(
+internal fun ShelfPlank(
     modifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {

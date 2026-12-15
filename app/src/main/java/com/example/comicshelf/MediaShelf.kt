@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,12 +36,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
@@ -72,7 +76,8 @@ internal fun MediaShelfScreen(
     onRescan: () -> Unit,
     onOpen: (MediaItem) -> Unit,
     viewsFor: ((MediaItem) -> Int)? = null,
-    topContent: (@Composable () -> Unit)? = null
+    topContent: (@Composable () -> Unit)? = null,
+    woodStyle: Boolean = false
 ) {
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -99,10 +104,48 @@ internal fun MediaShelfScreen(
     } else {
         visibleItems
     }
+    val shelfWood = painterResource(R.drawable.shelf_wood)
+    val shelfContext = LocalContext.current
+
+    DisposableEffect(woodStyle) {
+        if (woodStyle) {
+            val activityWindow = (shelfContext as? android.app.Activity)?.window
+            val controller = activityWindow?.let {
+                androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
+            }
+            controller?.isAppearanceLightStatusBars = false
+            controller?.isAppearanceLightNavigationBars = false
+            activityWindow?.navigationBarColor = android.graphics.Color.rgb(0x2F, 0x6B, 0xD8)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                activityWindow?.isNavigationBarContrastEnforced = false
+            }
+            onDispose {
+                activityWindow?.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    activityWindow?.isNavigationBarContrastEnforced = true
+                }
+                controller?.isAppearanceLightStatusBars = true
+                controller?.isAppearanceLightNavigationBars = true
+            }
+        } else {
+            onDispose { }
+        }
+    }
 
     Scaffold(
+        containerColor = if (woodStyle) ShelfWood else MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = if (woodStyle) {
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = ShelfBarBlue,
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White
+                    )
+                } else {
+                    TopAppBarDefaults.topAppBarColors()
+                },
                 title = { Text("${kind.title}（${visibleItems.size}）", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onMenu) {
@@ -119,14 +162,21 @@ internal fun MediaShelfScreen(
                         Icon(
                             Icons.Default.Search,
                             contentDescription = "搜索名称或标签",
-                            tint = if (searchOpen || query.isNotEmpty()) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = when {
+                                woodStyle -> Color.White
+                                searchOpen || query.isNotEmpty() -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
                     }
-                    TextButton(onClick = onRescan) { Text("重新扫描") }
+                    TextButton(
+                        onClick = onRescan,
+                        colors = if (woodStyle) {
+                            ButtonDefaults.textButtonColors(contentColor = Color.White)
+                        } else {
+                            ButtonDefaults.textButtonColors()
+                        }
+                    ) { Text("重新扫描") }
                 }
             )
         }
@@ -139,11 +189,32 @@ internal fun MediaShelfScreen(
                 modifier = Modifier.padding(padding)
             )
         } else {
-            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .then(
+                        if (woodStyle) {
+                            Modifier.drawBehind { with(shelfWood) { draw(size) } }
+                        } else {
+                            Modifier.padding(horizontal = 16.dp)
+                        }
+                    )
+            ) {
                 topContent?.invoke()
                 if (items.isNotEmpty()) {
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (woodStyle) {
+                                    Modifier
+                                        .background(Color.White)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                } else {
+                                    Modifier
+                                }
+                            ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
@@ -181,7 +252,7 @@ internal fun MediaShelfScreen(
                             }
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(if (woodStyle) 12.dp else 8.dp))
                 }
 
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -215,7 +286,19 @@ internal fun MediaShelfScreen(
                         }
                         val gap = if (portrait && kind == MediaKind.VIDEO) 12.dp else 16.dp
                         val cellWidth = (maxWidth - gap * (columns - 1)) / columns
-                        val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
+                        val maxCover = if (woodStyle) {
+                            val topGap = 12.dp
+                            val plankH = 52.dp
+                            val coverH = if (maxWidth >= maxHeight) {
+                                ((maxHeight - topGap * 2 - plankH * 2) / 2).coerceAtLeast(72.dp)
+                            } else {
+                                cellWidth / 0.72f
+                            }
+                            val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 12.dp)
+                            DpSize(coverW, coverH)
+                        } else {
+                            DpSize(cellWidth, cellWidth / 0.72f)
+                        }
                         if (kind == MediaKind.VIDEO) {
                             // 视频封面按真实比例显示，竖屏封面自然更高（约两个横屏封面高度）。
                             LazyVerticalStaggeredGrid(
@@ -238,17 +321,31 @@ internal fun MediaShelfScreen(
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(columns),
                                 modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(gap),
+                                verticalArrangement = Arrangement.spacedBy(if (woodStyle) 0.dp else gap),
                                 horizontalArrangement = Arrangement.spacedBy(gap),
-                                contentPadding = PaddingValues(bottom = 28.dp)
+                                contentPadding = PaddingValues(bottom = if (woodStyle) 0.dp else 28.dp)
                             ) {
                                 items(orderedItems, key = { it.key }) { item ->
-                                    MediaCard(
-                                        kind = kind,
-                                        item = item,
-                                        maxCover = maxCover,
-                                        onOpen = { onOpen(item) }
-                                    )
+                                    if (woodStyle) {
+                                        WoodNovelCard(
+                                            name = item.name,
+                                            maxCover = maxCover,
+                                            onClick = { onOpen(item) }
+                                        )
+                                    } else {
+                                        MediaCard(
+                                            kind = kind,
+                                            item = item,
+                                            maxCover = maxCover,
+                                            onOpen = { onOpen(item) }
+                                        )
+                                    }
+                                }
+                                if (woodStyle) {
+                                    val fillerCount = (columns - orderedItems.size % columns) % columns
+                                    items(count = fillerCount) {
+                                        EmptyShelfCell(maxCover)
+                                    }
                                 }
                             }
                         }
@@ -707,6 +804,55 @@ internal fun MediaDetailScreen(
                     Box(Modifier.fillMaxWidth()) { infoBlock() }
                 }
             }
+        }
+    }
+}
+@Composable
+private fun WoodNovelCard(
+    name: String,
+    maxCover: DpSize,
+    onClick: () -> Unit
+) {
+    val cardWood = painterResource(R.drawable.shelf_wood)
+    val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
+    val coverHeight = coverWidth / 0.72f
+    val initial = name.trim().firstOrNull()?.toString() ?: "TXT"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind { with(cardWood) { draw(size) } }
+            .clickable(onClick = onClick)
+            .padding(top = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier
+                .width(coverWidth)
+                .height(coverHeight)
+                .background(Color(0xFFF8EEDC)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                initial,
+                color = ShelfBarBlue,
+                fontWeight = FontWeight.Bold,
+                fontSize = 34.sp
+            )
+        }
+        ShelfPlank(
+            Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+        ) {
+            Text(
+                name,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
         }
     }
 }

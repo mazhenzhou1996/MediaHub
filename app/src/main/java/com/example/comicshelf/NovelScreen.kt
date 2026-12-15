@@ -198,7 +198,8 @@ internal fun NovelSection(
             bumpViews(it)
             detailUri = it.uri.toString()
         },
-        viewsFor = ::viewsFor
+        viewsFor = ::viewsFor,
+        woodStyle = true
     )
 }
 

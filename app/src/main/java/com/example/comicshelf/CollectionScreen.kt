@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
@@ -27,6 +28,10 @@ internal fun ComicCollectionScreen(
     onOpenComic: (Comic) -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val bottomInsetDp = with(density) {
+        androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(density).toDp()
+    }
 
     BackHandler { onBack() }
 
@@ -58,7 +63,7 @@ internal fun ComicCollectionScreen(
             )
         }
     ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = bottomInsetDp)) {
             // 与书架一致：每行 5 个；横屏按高度反推封面，一屏约两行。
             val portrait = maxWidth < maxHeight
             val columns = 5

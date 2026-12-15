@@ -14,6 +14,9 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.graphics.RectangleShape
@@ -49,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,6 +102,14 @@ internal fun VideoSection(
 
     LaunchedEffect(folderUri, scanToken) {
         val uri = folderUri ?: return@LaunchedEffect
+        // 缓存优先：切回视频分区时直接用上次的列表，不再整目录重扫（这就是"切回来卡一下"）。
+        if (scanToken == 0 && videos.isNotEmpty() &&
+            LibraryCache.folderOf(context, "videos") == uri.toString()
+        ) {
+            videos.forEach { tagsByItem[it.key] = readTags(prefs, it.uri) }
+            loading = false
+            return@LaunchedEffect
+        }
         loading = videos.isEmpty()
         message = null
         try {
@@ -107,7 +119,10 @@ internal fun VideoSection(
                 }
             }
             videos = found
-            withContext(Dispatchers.IO) { LibraryCache.saveMedia(context, "videos", found) }
+            withContext(Dispatchers.IO) {
+                LibraryCache.saveMedia(context, "videos", found)
+                LibraryCache.saveFolder(context, "videos", uri)
+            }
             tagsByItem.clear()
             authorByItem.clear()
             // 侧车元数据逐个都要遍历一次目录，放在主线程会让书架首屏卡住。
@@ -277,6 +292,9 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     var attempt by remember(item.key) { mutableIntStateOf(0) }
 
     val player = remember(item.key) { MediaPlayer() }
+    val audioManager = remember {
+        context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+    }
     var fdHolder by remember(item.key) { mutableStateOf<ParcelFileDescriptor?>(null) }
 
     fun persistProgress() {
@@ -464,17 +482,124 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
             modifier = Modifier.align(Alignment.Center).then(videoModifier)
         )
 
-        // 轻点画面显示/隐藏控制条。
+        // 手势层：轻点显示/隐藏控制条；左半屏上下滑=音量、右半屏上下滑=亮度；左右滑=快退/快进。
+        var gestureMode by remember { mutableStateOf<String?>(null) }
+        var volumeLevel by remember { mutableIntStateOf(0) }
+        var brightnessLevel by remember {
+            mutableFloatStateOf(
+                ((context as? android.app.Activity)?.window?.attributes?.screenBrightness
+                    ?: -1f).takeIf { it >= 0f } ?: 0.5f
+            )
+        }
+        var seekPreviewMs by remember { mutableIntStateOf(0) }
         Box(
             Modifier
                 .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    if (showDrawer) showDrawer = false else controlsVisible = !controlsVisible
+                .pointerInput(item.key, prepared) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var moved = false
+                        var mode: String? = null
+                        val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            .coerceAtLeast(1)
+                        val startVolume =
+                            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        val startBrightness = brightnessLevel
+                        val startPosition = positionMs
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (!moved && (abs(dx) > 24f || abs(dy) > 24f)) {
+                                moved = true
+                                mode = when {
+                                    abs(dx) > abs(dy) -> "seek"
+                                    down.position.x < size.width / 2f -> "volume"
+                                    else -> "brightness"
+                                }
+                                gestureMode = mode
+                                volumeLevel = startVolume
+                                seekPreviewMs = startPosition
+                            }
+                            if (moved) {
+                                change.consume()
+                                when (mode) {
+                                    "seek" -> {
+                                        // 整屏宽 ≈ 90 秒，左滑后退、右滑前进。
+                                        val delta =
+                                            dx / size.width.toFloat() * 90_000f
+                                        seekPreviewMs = (startPosition + delta.toInt())
+                                            .coerceIn(0, durationMs.coerceAtLeast(0))
+                                    }
+                                    "volume" -> {
+                                        val target = (startVolume -
+                                            dy / size.height.toFloat() * maxVolume)
+                                            .roundToInt().coerceIn(0, maxVolume)
+                                        if (target != startVolume || target != volumeLevel) {
+                                            runCatching {
+                                                audioManager.setStreamVolume(
+                                                    AudioManager.STREAM_MUSIC, target, 0
+                                                )
+                                            }
+                                        }
+                                        volumeLevel = target
+                                    }
+                                    "brightness" -> {
+                                        val target = (startBrightness -
+                                            dy / size.height.toFloat()).coerceIn(0.02f, 1f)
+                                        brightnessLevel = target
+                                        (context as? android.app.Activity)?.window?.let { win ->
+                                            val attrs = win.attributes
+                                            attrs.screenBrightness = target
+                                            win.attributes = attrs
+                                        }
+                                    }
+                                }
+                            }
+                            if (!change.pressed) {
+                                if (!moved) {
+                                    if (showDrawer) showDrawer = false
+                                    else controlsVisible = !controlsVisible
+                                } else if (mode == "seek") {
+                                    runCatching { player.seekTo(seekPreviewMs) }
+                                    positionMs = seekPreviewMs
+                                }
+                                gestureMode = null
+                                break
+                            }
+                        }
+                    }
                 }
         )
+
+        // 手势进行中的浮层提示。
+        gestureMode?.let { mode ->
+            val label = when (mode) {
+                "volume" -> "音量 ${(volumeLevel * 100 / audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1))}%"
+                "brightness" -> "亮度 ${(brightnessLevel * 100).roundToInt()}%"
+                else -> {
+                    val signed = seekPreviewMs - positionMs
+                    val prefix = if (signed >= 0) "+" else "−"
+                    "${formatDuration(seekPreviewMs.toLong())} / ${formatDuration(durationMs.toLong())}　$prefix${abs(signed) / 1000} 秒"
+                }
+            }
+            Box(
+                Modifier
+                    .align(
+                        when (mode) {
+                            "volume" -> Alignment.CenterStart
+                            "brightness" -> Alignment.CenterEnd
+                            else -> Alignment.Center
+                        }
+                    )
+                    .padding(horizontal = 24.dp)
+                    .background(Color.Black.copy(alpha = 0.62f), RectangleShape)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Text(label, color = Color.White, style = MaterialTheme.typography.titleMedium)
+            }
+        }
 
         if (!prepared && error == null) {
             Column(
@@ -521,14 +646,12 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
         }
 
         if (controlsVisible && error == null) {
+            // 注意：这层只负责画，不装 clickable —— 装了会把下面的手势/点击层拦死，
+            // 导致控制栏显示时左右滑快进、上下滑音量亮度都失效。点击交给下面的手势层处理。
             Box(
                 Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.38f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { controlsVisible = false }
             ) {
                 Row(
                     Modifier

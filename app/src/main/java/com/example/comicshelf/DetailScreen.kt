@@ -3,6 +3,8 @@ package com.example.comicshelf
 import androidx.activity.compose.BackHandler
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -148,19 +150,22 @@ internal fun ComicDetailScreen(
 
             val infoBlock: @Composable () -> Unit = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        comic.name,
-                        modifier = Modifier.pointerInput(comic.name) {
-                            detectTapGestures(onLongPress = {
-                                clipboard.setText(AnnotatedString(comic.name))
-                                Toast.makeText(context, "已复制文件名", Toast.LENGTH_SHORT).show()
-                            })
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.Top) {
+                        // 可长按选中其中一部分复制；右侧按钮一键复制整个文件名。
+                        SelectionContainer(Modifier.weight(1f)) {
+                            Text(
+                                comic.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(onClick = {
+                            clipboard.setText(AnnotatedString(comic.name))
+                            Toast.makeText(context, "已复制文件名", Toast.LENGTH_SHORT).show()
+                        }) { Text("复制") }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (author.isBlank()) "作者：未填写" else "作者：$author",

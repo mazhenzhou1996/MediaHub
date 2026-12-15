@@ -103,12 +103,26 @@ internal fun NovelSection(
 
     LaunchedEffect(folderUri, scanToken) {
         val uri = folderUri ?: return@LaunchedEffect
+        // 缓存优先：切回小说分区时直接用上次的列表，不再整目录重扫。
+        if (scanToken == 0 && novels.isNotEmpty() &&
+            LibraryCache.folderOf(context, "novels") == uri.toString()
+        ) {
+            novels.forEach {
+                tagsByItem[it.key] = readTags(prefs, it.uri)
+                viewsByItem[it.key] = prefs.getInt("nviews_${it.key}", 0)
+            }
+            loading = false
+            return@LaunchedEffect
+        }
         loading = novels.isEmpty()
         message = null
         try {
             val found = withContext(Dispatchers.IO) { scanMediaFiles(context, uri, NOVEL_EXTENSIONS) }
             novels = found
-            withContext(Dispatchers.IO) { LibraryCache.saveMedia(context, "novels", found) }
+            withContext(Dispatchers.IO) {
+                LibraryCache.saveMedia(context, "novels", found)
+                LibraryCache.saveFolder(context, "novels", uri)
+            }
             tagsByItem.clear()
             authorByItem.clear()
             viewsByItem.clear()

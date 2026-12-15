@@ -10,10 +10,10 @@ android {
         applicationId = "com.example.comicshelf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
-        // 应用名带上版本号，方便区分安装包
-        resValue("string", "app_name", "MediCore $versionName")
+        versionCode = 3
+        versionName = "0.3.0"
+        // 应用名：桌面图标下直接显示 Mediary（带版本号会被系统截断）
+        resValue("string", "app_name", "Mediary")
     }
     buildFeatures { compose = true }
     compileOptions {

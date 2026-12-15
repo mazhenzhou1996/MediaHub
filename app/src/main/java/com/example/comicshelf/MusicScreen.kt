@@ -69,12 +69,23 @@ internal fun MusicSection(
 
     LaunchedEffect(folderUri, scanToken) {
         val uri = folderUri ?: return@LaunchedEffect
+        // 缓存优先：切回音乐分区时直接用上次的列表，不再整目录重扫。
+        if (scanToken == 0 && tracks.isNotEmpty() &&
+            LibraryCache.folderOf(context, "music") == uri.toString()
+        ) {
+            tracks.forEach { tagsByItem[it.key] = readTags(prefs, it.uri) }
+            loading = false
+            return@LaunchedEffect
+        }
         loading = tracks.isEmpty()
         message = null
         try {
             val found = withContext(Dispatchers.IO) { scanMediaFiles(context, uri, AUDIO_EXTENSIONS) }
             tracks = found
-            withContext(Dispatchers.IO) { LibraryCache.saveMedia(context, "music", found) }
+            withContext(Dispatchers.IO) {
+                LibraryCache.saveMedia(context, "music", found)
+                LibraryCache.saveFolder(context, "music", uri)
+            }
             playback.updateQueue(found)
             tagsByItem.clear()
             authorByItem.clear()

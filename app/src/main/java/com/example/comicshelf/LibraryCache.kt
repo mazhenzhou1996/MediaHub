@@ -13,6 +13,21 @@ import java.io.File
 internal object LibraryCache {
     private fun file(context: Context, key: String) = File(context.filesDir, "shelf_$key.json")
 
+    private fun folderFile(context: Context, key: String) =
+        File(context.filesDir, "shelf_${key}_folder.txt")
+
+    /** 记住这份缓存对应哪个文件夹，切回该分区时才能放心直接用缓存。 */
+    fun saveFolder(context: Context, key: String, folder: Uri?) {
+        runCatching {
+            val target = folderFile(context, key)
+            if (folder == null) target.delete() else target.writeText(folder.toString())
+        }
+    }
+
+    fun folderOf(context: Context, key: String): String? = runCatching {
+        folderFile(context, key).takeIf { it.isFile }?.readText()?.trim()
+    }.getOrNull()
+
     fun saveComics(context: Context, comics: List<Comic>) {
         val array = JSONArray()
         comics.forEach { comic ->

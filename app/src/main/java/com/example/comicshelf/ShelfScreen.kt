@@ -158,6 +158,15 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
 
     LaunchedEffect(folderUri, scanToken) {
         val uri = folderUri ?: return@LaunchedEffect
+        // 缓存优先：不是手动重扫、且缓存对应的就是这个文件夹时，直接用缓存，
+        // 切回漫画分区不再整目录重扫（这是"切分区卡一下"的另一半原因）。
+        if (scanToken == 0 && comics.isNotEmpty() &&
+            LibraryCache.folderOf(context, "comics") == uri.toString()
+        ) {
+            comics.forEach { tagsByComic[canonicalComicId(it.uri)] = readTags(prefs, it.uri) }
+            loading = false
+            return@LaunchedEffect
+        }
         loading = comics.isEmpty()
         message = null
         try {
@@ -167,7 +176,10 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                 }
             }
             comics = found
-            withContext(Dispatchers.IO) { LibraryCache.saveComics(context, found) }
+            withContext(Dispatchers.IO) {
+                LibraryCache.saveComics(context, found)
+                LibraryCache.saveFolder(context, "comics", uri)
+            }
             tagsByComic.clear()
             authorByComic.clear()
             // 侧车元数据在 IO 线程批量读：每个文件都要遍历一次目录的 SAF 查询放在主线程，

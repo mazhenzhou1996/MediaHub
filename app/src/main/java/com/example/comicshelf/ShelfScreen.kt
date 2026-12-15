@@ -695,6 +695,14 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                 }
                             }
                         }
+                        // 底部系统导航预留区直接画成书架蓝，避免任何浅色底露出白边。
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(navBarDp)
+                                .background(ShelfBarBlue)
+                        )
                     }
                 }
             }

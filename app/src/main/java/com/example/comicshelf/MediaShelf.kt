@@ -406,7 +406,8 @@ private fun MediaCard(kind: MediaKind, item: MediaItem, maxCover: DpSize, onOpen
         Spacer(Modifier.height(6.dp))
         Text(
             item.name,
-            maxLines = 1,
+            // 视频名通常很长，卡片上给两行，横屏也能看清。
+            maxLines = if (kind == MediaKind.VIDEO) 2 else 1,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium

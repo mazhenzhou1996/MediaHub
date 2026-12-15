@@ -73,8 +73,6 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         mutableStateOf(prefs.getString(scalePrefKey, "fit") ?: "fit")
     }
     var coverMessage by remember { mutableStateOf<String?>(null) }
-    // 记住每一页的宽高比，用来判断"点到的是漫画图片还是图片外的黑边"。
-    val pageAspect = remember(comic.uri) { mutableStateMapOf<String, Float>() }
     val savedPage = remember(comic.uri) { prefs.getInt(progressKey(comic.uri), 0) }
     val pagerState = rememberPagerState(initialPage = 0) { pages.size }
 
@@ -202,13 +200,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                     modifier = Modifier.fillMaxSize(),
                     beyondViewportPageCount = 1
                 ) { index ->
-                    val page = pages[index]
-                    ReaderPage(
-                        comic = comic,
-                        page = page,
-                        scaleMode = scaleMode,
-                        onAspect = { ratio -> pageAspect[page.file.absolutePath] = ratio }
-                    )
+                    ReaderPage(comic, pages[index], scaleMode)
                 }
 
                 // 点击层：左侧上一页，右侧下一页；下方/中间点击切换页面控制栏（含缩略图和滑块）。
@@ -217,7 +209,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .pointerInput(pages.size, showControls, scaleMode, pageAspect.size) {
+                        .pointerInput(pages.size, showControls) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 var moved = false
@@ -235,49 +227,26 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                             val h = size.height.toFloat().coerceAtLeast(1f)
                                             val xRatio = upPos.x / w
                                             val yRatio = upPos.y / h
-
-                                            // 算出当前页图片真正画在哪块区域（Fit/FillWidth/FillHeight 都是居中的）。
-                                            val aspect = pages.getOrNull(pagerState.currentPage)
-                                                ?.let { pageAspect[it.file.absolutePath] } ?: 0f
-                                            var imgW = w
-                                            var imgH = h
-                                            if (aspect > 0f) {
-                                                when (scaleMode) {
-                                                    "width" -> imgH = w / aspect
-                                                    "height" -> imgW = h * aspect
-                                                    else -> {
-                                                        if (h * aspect <= w) imgW = h * aspect else imgH = w / aspect
-                                                    }
-                                                }
-                                            }
-                                            val left = (w - imgW) / 2f
-                                            val top = (h - imgH) / 2f
-                                            val onImage = aspect > 0f &&
-                                                upPos.x >= left && upPos.x <= left + imgW &&
-                                                upPos.y >= top && upPos.y <= top + imgH
-
                                             if (showControls) {
-                                                // 控制栏已显示：点哪里都只是收起，不会误触翻页。
                                                 showControls = false
-                                            } else if (onImage) {
-                                                // 点在漫画图片上：只负责调出控制栏，不翻页、不弹设置。
-                                                showControls = true
-                                            } else if (yRatio > 0.75f) {
-                                                showControls = true
-                                            } else if (xRatio < 0.34f) {
-                                                val prev = (pagerState.currentPage - 1).coerceAtLeast(0)
-                                                if (prev != pagerState.currentPage) scope.launch { pagerState.animateScrollToPage(prev) }
-                                            } else if (xRatio > 0.66f) {
-                                                if (pages.isNotEmpty()) {
-                                                    val next = (pagerState.currentPage + 1)
-                                                        .coerceAtMost(pages.lastIndex)
-                                                    if (next != pagerState.currentPage) {
-                                                        scope.launch { pagerState.animateScrollToPage(next) }
-                                                    }
-                                                }
                                             } else {
-                                                // 黑边中间区域：调出控制栏（缩放/方向等设置从顶栏"设置"进）。
-                                                showControls = true
+                                                when {
+                                                    yRatio > 0.75f -> showControls = true
+                                                    xRatio < 0.33f -> {
+                                                        val prev = (pagerState.currentPage - 1).coerceAtLeast(0)
+                                                        if (prev != pagerState.currentPage) scope.launch { pagerState.animateScrollToPage(prev) }
+                                                    }
+                                                    xRatio > 0.67f -> {
+                                                        if (pages.isNotEmpty()) {
+                                                            val next = (pagerState.currentPage + 1)
+                                                                .coerceAtMost(pages.lastIndex)
+                                                            if (next != pagerState.currentPage) {
+                                                                scope.launch { pagerState.animateScrollToPage(next) }
+                                                            }
+                                                        }
+                                                    }
+                                                    else -> showSettings = true
+                                                }
                                             }
                                         }
                                         break
@@ -313,13 +282,8 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                             Text(
                                 "${pagerState.currentPage + 1}/${pages.size}",
                                 color = Color.White,
-                                modifier = Modifier.padding(end = 8.dp)
+                                modifier = Modifier.padding(end = 16.dp)
                             )
-                            // 设置入口放在顶栏，避免"点屏幕中间"这种容易误触的手势。
-                            TextButton(
-                                onClick = { showSettings = true },
-                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
-                            ) { Text("设置") }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color.Black.copy(alpha = 0.78f),
@@ -594,12 +558,7 @@ private fun PageThumbnail(
 }
 
 @Composable
-private fun ReaderPage(
-    comic: Comic,
-    page: ComicPage,
-    scaleMode: String,
-    onAspect: (Float) -> Unit = {}
-) {
+private fun ReaderPage(comic: Comic, page: ComicPage, scaleMode: String) {
     val context = LocalContext.current
     var ready by remember(page.file.absolutePath) {
         mutableStateOf(page.file.isFile && page.file.length() > 0L)
@@ -647,11 +606,7 @@ private fun ReaderPage(
                 contentDescription = page.name,
                 modifier = imageModifier,
                 contentScale = contentScale,
-                onError = { failed = true },
-                onSuccess = { state ->
-                    val s = state.painter.intrinsicSize
-                    if (s.width > 0f && s.height > 0f) onAspect(s.width / s.height)
-                }
+                onError = { failed = true }
             )
         }
     }

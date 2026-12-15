@@ -70,7 +70,8 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     var query by remember { mutableStateOf("") }
     // 滚动位置提升到最外层：打开详情/阅读器时书架子树会被销毁，状态不能跟着丢。
     val comicGridState = rememberLazyGridState()
-    var comicLandscapePage by remember { mutableStateOf(0) }
+    // 横屏也改成上下滚动（6 列），不再左右翻页；位置同样提升到最外层。
+    val comicLandscapeGridState = rememberLazyGridState()
     // 用 URI 字符串保存导航状态：旋转屏幕或进程重建后能回到原来的详情/阅读页。
     var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
     var readerUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -534,29 +535,34 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         }
                                     }
                                 } else {
-                                    // 横屏：一行 6 个、一页 2 行，左右翻页。
-                                    PagedShelfGrid(
-                                        items = visibleGroups,
-                                        columns = 6,
-                                        rowsPerPage = 2,
-                                        initialPage = comicLandscapePage,
-                                        onPageChange = { comicLandscapePage = it },
-                                        modifier = Modifier.fillMaxSize()
-                                    ) { group, maxCover ->
-                                        if (group.isCollection) {
-                                            ComicGroupCard(
-                                                group = group,
-                                                maxCover = maxCover,
-                                                onOpen = { collectionKey = group.key }
-                                            )
-                                        } else {
-                                            val comic = group.first
-                                            ComicCard(
-                                                comic = comic,
-                                                cover = coverFile(context, comic),
-                                                maxCover = maxCover,
-                                                onOpen = { detailUri = comic.uri.toString() }
-                                            )
+                                    // 横屏：一行 6 个，和竖屏一样上下滑动，不再左右翻页。
+                                    val gap = 16.dp
+                                    val cellWidth = (maxWidth - gap * 5) / 6
+                                    val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
+                                    LazyVerticalGrid(
+                                        state = comicLandscapeGridState,
+                                        columns = GridCells.Fixed(6),
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.spacedBy(gap),
+                                        horizontalArrangement = Arrangement.spacedBy(gap),
+                                        contentPadding = PaddingValues(bottom = 28.dp)
+                                    ) {
+                                        items(visibleGroups, key = { it.key }) { group ->
+                                            if (group.isCollection) {
+                                                ComicGroupCard(
+                                                    group = group,
+                                                    maxCover = maxCover,
+                                                    onOpen = { collectionKey = group.key }
+                                                )
+                                            } else {
+                                                val comic = group.first
+                                                ComicCard(
+                                                    comic = comic,
+                                                    cover = coverFile(context, comic),
+                                                    maxCover = maxCover,
+                                                    onOpen = { detailUri = comic.uri.toString() }
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -577,26 +577,20 @@ internal fun MediaDetailScreen(
 
             val infoBlock: @Composable () -> Unit = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        // 可长按选中其中一部分复制；右侧按钮一键复制整个文件名。
-                        SelectionContainer(Modifier.weight(1f)) {
-                            Text(
-                                item.name,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        TextButton(onClick = {
-                            clipboard.setText(AnnotatedString(item.name))
-                            Toast.makeText(context, "已复制文件名", Toast.LENGTH_SHORT).show()
-                        }) { Text("复制") }
+                    // 长按可选中其中一部分复制（不再放"复制"整名按钮）。
+                    SelectionContainer(Modifier.fillMaxWidth()) {
+                        Text(
+                            item.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (author.isBlank()) "作者：未填写" else "作者：$author",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         TextButton(onClick = { authorEditorOpen = true }) { Text("编辑") }
@@ -604,23 +598,24 @@ internal fun MediaDetailScreen(
                     if (views != null) {
                         Text(
                             "浏览量：$views",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
                         when (kind) {
                             MediaKind.NOVEL -> "TXT"
-                            else -> durationMs?.let { formatDuration(it) } ?: "读取中…"
+                            else -> "时长：" + (durationMs?.let { formatDuration(it) } ?: "读取中…")
                         },
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "标签",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     if (tags.isEmpty()) {

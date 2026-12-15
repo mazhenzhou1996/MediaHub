@@ -673,9 +673,6 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    IconButton(onClick = { showDrawer = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "设置", tint = Color.White)
-                    }
                 }
 
                 Box(
@@ -729,7 +726,11 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        // 左右各留 20dp：按钮离屏幕边框远一点，避免贴边误触。
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(onClick = { togglePlay() }) {
                             if (playing) {
                                 PauseBarsIcon(Color.White, Modifier.size(28.dp))
@@ -748,6 +749,15 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                         }
                         IconButton(onClick = { toggleOrientation() }) {
                             RotateIcon(Color.White, Modifier.size(24.dp))
+                        }
+                        // 播放设置：挪到旋转按钮右边（原来在右上角），与旋转按钮同排。
+                        IconButton(onClick = { showDrawer = !showDrawer }) {
+                            Icon(
+                                Icons.Default.Settings,
+                                contentDescription = "播放设置",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
                     }
                 }

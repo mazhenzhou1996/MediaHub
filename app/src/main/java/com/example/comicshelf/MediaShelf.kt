@@ -11,7 +11,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -25,7 +27,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -551,6 +555,32 @@ internal fun MediaDetailScreen(
 
     BackHandler { onBack() }
 
+    DisposableEffect(kind) {
+        if (kind == MediaKind.NOVEL) {
+            val activityWindow = (context as? android.app.Activity)?.window
+            val controller = activityWindow?.let {
+                androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
+            }
+            controller?.isAppearanceLightStatusBars = false
+            controller?.isAppearanceLightNavigationBars = false
+            activityWindow?.navigationBarColor = android.graphics.Color.rgb(0x2F, 0x6B, 0xD8)
+            activityWindow?.navigationBarDividerColor = android.graphics.Color.rgb(0x2F, 0x6B, 0xD8)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                activityWindow?.isNavigationBarContrastEnforced = false
+            }
+            onDispose {
+                activityWindow?.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    activityWindow?.isNavigationBarContrastEnforced = true
+                }
+                controller?.isAppearanceLightStatusBars = true
+                controller?.isAppearanceLightNavigationBars = true
+            }
+        } else {
+            onDispose { }
+        }
+    }
+
     LaunchedEffect(item.key, kind) {
         if (kind != MediaKind.NOVEL && durationMs == null) {
             durationMs = withContext(Dispatchers.IO) { probeMediaDuration(context, item) }
@@ -604,12 +634,31 @@ internal fun MediaDetailScreen(
         )
     }
 
+    val detailWood = painterResource(R.drawable.shelf_wood)
+    val novelDetailStyle = kind == MediaKind.NOVEL
     Scaffold(
+        containerColor = if (novelDetailStyle) ShelfWood else MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = if (novelDetailStyle) {
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = ShelfBarBlue,
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White
+                    )
+                } else {
+                    TopAppBarDefaults.topAppBarColors()
+                },
                 title = { Text("${kind.title}详情", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("返回") }
+                    TextButton(
+                        onClick = onBack,
+                        colors = if (novelDetailStyle) {
+                            ButtonDefaults.textButtonColors(contentColor = Color.White)
+                        } else {
+                            ButtonDefaults.textButtonColors()
+                        }
+                    ) { Text("返回") }
                 }
             )
         }
@@ -620,6 +669,13 @@ internal fun MediaDetailScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .then(
+                    if (novelDetailStyle) {
+                        Modifier.drawBehind { with(detailWood) { draw(size) } }
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(20.dp)
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -648,15 +704,56 @@ internal fun MediaDetailScreen(
                 (maxHeight - 24.dp) * detailAspect
             )
 
+            val detailCoverTitle = item.name.trim()
+                .removeSuffix(".txt")
+                .removeSuffix(".TXT")
+                .trim()
+                .ifBlank { "未命名小说" }
+            val detailTitleBaseSp = (coverWidth.value * 0.095f).coerceIn(16f, 34f)
+            val detailTitleFactor = when {
+                detailCoverTitle.length > 80 -> 0.58f
+                detailCoverTitle.length > 55 -> 0.68f
+                detailCoverTitle.length > 35 -> 0.80f
+                detailCoverTitle.length > 18 -> 0.92f
+                else -> 1f
+            }
+            val detailTitleFontSize = (detailTitleBaseSp * detailTitleFactor).sp
+
             val coverBlock: @Composable () -> Unit = {
                 Box(
                     Modifier
                         .width(coverWidth)
                         .aspectRatio(detailAspect)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .then(
+                            if (novelDetailStyle) {
+                                Modifier
+                                    .shadow(9.dp, RectangleShape)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color(0xFFFFF8EA), Color(0xFFEED9B8))
+                                        ),
+                                        RectangleShape
+                                    )
+                                    .border(1.dp, Color(0x552F6BD8), RectangleShape)
+                                    .padding(horizontal = 22.dp, vertical = 24.dp)
+                            } else {
+                                Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (kind == MediaKind.VIDEO && coverReady && cover != null && cover.isFile) {
+                    if (kind == MediaKind.NOVEL) {
+                        Text(
+                            detailCoverTitle,
+                            color = Color(0xFF173B7A),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = detailTitleFontSize,
+                            lineHeight = detailTitleFontSize * 1.3f,
+                            textAlign = TextAlign.Center,
+                            maxLines = 10,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (kind == MediaKind.VIDEO && coverReady && cover != null && cover.isFile) {
                         AsyncImage(
                             model = ImageRequest.Builder(context).data(cover)
                                 .memoryCacheKey("${cover.absolutePath}:${cover.lastModified()}")
@@ -816,7 +913,22 @@ private fun WoodNovelCard(
     val cardWood = painterResource(R.drawable.shelf_wood)
     val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
     val coverHeight = coverWidth / 0.72f
-    val initial = name.trim().firstOrNull()?.toString() ?: "TXT"
+    val coverTitle = name.trim()
+        .removeSuffix(".txt")
+        .removeSuffix(".TXT")
+        .trim()
+        .ifBlank { "未命名小说" }
+    // 文件名长短差异很大：按封面宽度和标题长度收字号，尽量让书名在文字封面里多显示几行。
+    val baseTitleSp = (coverWidth.value * 0.105f).coerceIn(12f, 23f)
+    val lengthFactor = when {
+        coverTitle.length > 60 -> 0.62f
+        coverTitle.length > 40 -> 0.72f
+        coverTitle.length > 24 -> 0.84f
+        coverTitle.length > 12 -> 0.94f
+        else -> 1f
+    }
+    val titleFontSize = (baseTitleSp * lengthFactor).sp
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -829,14 +941,26 @@ private fun WoodNovelCard(
             Modifier
                 .width(coverWidth)
                 .height(coverHeight)
-                .background(Color(0xFFF8EEDC)),
+                .shadow(7.dp, RectangleShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFFFF8EA), Color(0xFFEED9B8))
+                    ),
+                    RectangleShape
+                )
+                .border(1.dp, Color(0x552F6BD8), RectangleShape)
+                .padding(horizontal = 12.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                initial,
-                color = ShelfBarBlue,
+                text = coverTitle,
+                color = Color(0xFF173B7A),
                 fontWeight = FontWeight.Bold,
-                fontSize = 34.sp
+                fontSize = titleFontSize,
+                lineHeight = titleFontSize * 1.28f,
+                textAlign = TextAlign.Center,
+                maxLines = 8,
+                overflow = TextOverflow.Ellipsis
             )
         }
         ShelfPlank(
@@ -846,12 +970,17 @@ private fun WoodNovelCard(
         ) {
             Text(
                 name,
-                color = Color.White,
-                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    shadow = Shadow(Color(0x66000000), blurRadius = 4f)
+                ),
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 8.dp)
+                color = Color.White
             )
         }
     }

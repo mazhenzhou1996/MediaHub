@@ -3,14 +3,19 @@ package com.example.comicshelf
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -36,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -115,6 +121,11 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     val section = runCatching { ShelfSection.valueOf(sectionName) }.getOrDefault(ShelfSection.COMIC)
     // 木质书架纹理（drawable-nodpi/shelf_wood.jpg），铺在漫画书架网格背后。
     val woodPainter = painterResource(id = R.drawable.shelf_wood)
+    // 下滑翻看时顶栏和标签一起收起，把屏幕让给书架；回到顶部自动展开。
+    val landscapeNow = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+    val activeComicGrid = if (landscapeNow) comicLandscapeGridState else comicGridState
+    val scrolledAway = activeComicGrid.firstVisibleItemIndex > 0 ||
+        activeComicGrid.firstVisibleItemScrollOffset > 40
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanToken by remember { mutableStateOf(0) }
@@ -372,6 +383,11 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
         } else {
             Scaffold(
                 topBar = {
+                    AnimatedVisibility(
+                        visible = !scrolledAway,
+                        enter = slideInVertically { -it },
+                        exit = slideOutVertically { -it }
+                    ) {
                     TopAppBar(
                         title = { Text("漫画（${visibleGroups.size}）", fontWeight = FontWeight.Bold) },
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -409,6 +425,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             ) { Text("重新扫描") }
                         }
                     )
+                    }
                 }
             ) { padding ->
                 if (folderUri == null) {
@@ -438,9 +455,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                         if (comics.isNotEmpty()) {
                             var tagsExpanded by rememberSaveable { mutableStateOf(false) }
                             var queryInput by rememberSaveable { mutableStateOf(query) }
+                            // 顶栏收起时，标签区一起隐藏，整屏留给书架。
+                            val tagsHidden = scrolledAway
                             Column(
                                 Modifier
                                     .fillMaxWidth()
+                                    .clipToBounds()
+                                    .then(if (tagsHidden) Modifier.height(0.dp) else Modifier)
                                     .background(Color.White)
                                     .padding(horizontal = 16.dp, vertical = 4.dp)
                             ) {
@@ -971,10 +992,7 @@ internal fun ComicCard(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            // 每张卡自带一条木隔板，铺满卡片宽度，相邻卡片拼成整层书架；
-            // 隔板画在卡片里，所以会跟着漫画一起滚动。
-            .drawBehind { drawShelfPlank() }
-            .padding(top = 20.dp, bottom = 15.dp),
+            .padding(top = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -1015,18 +1033,20 @@ internal fun ComicCard(
                 }
             }
         }
-        Spacer(Modifier.height(9.dp))
-        // 名称固定两行高度，保证每行卡片等高，木隔板才能连成一条直线。
-        Box(Modifier.width(coverWidth).height(46.dp), contentAlignment = Alignment.Center) {
+        // 名称印在木隔板上：隔板本身就在卡片里，会跟着内容一起滚动。
+        ShelfPlank(
+            Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+        ) {
             Text(
                 comic.name,
-                // 漫画名一般较长，卡片上给两行；白字直接压在木纹上。
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    shadow = Shadow(Color(0x99000000), blurRadius = 6f)
+                    shadow = Shadow(Color(0x66000000), blurRadius = 4f)
                 ),
                 fontWeight = FontWeight.Medium,
                 color = Color.White
@@ -1068,10 +1088,7 @@ private fun ComicGroupCard(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            // 每张卡自带一条木隔板，铺满卡片宽度，相邻卡片拼成整层书架；
-            // 隔板画在卡片里，所以会跟着漫画一起滚动。
-            .drawBehind { drawShelfPlank() }
-            .padding(top = 20.dp, bottom = 15.dp),
+            .padding(top = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
             Box(Modifier.width(coverWidth).height(coverHeight).shadow(7.dp, RectangleShape)) {
@@ -1131,16 +1148,20 @@ private fun ComicGroupCard(
                 }
             }
 
-        Spacer(Modifier.height(9.dp))
-        Box(Modifier.width(coverWidth).height(46.dp), contentAlignment = Alignment.Center) {
+        // 合集名同样印在木隔板上。
+        ShelfPlank(
+            Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+        ) {
             Text(
                 group.name,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    shadow = Shadow(Color(0x99000000), blurRadius = 6f)
+                    shadow = Shadow(Color(0x66000000), blurRadius = 4f)
                 ),
                 fontWeight = FontWeight.Medium,
                 color = Color.White
@@ -1153,29 +1174,44 @@ private fun ComicGroupCard(
  * 在卡片底部画一条木隔板：亮面 + 主体 + 底部阴影，模拟书架层板。
  * 画在每张卡片里，宽度铺满卡片，相邻卡片拼起来就是一整层。
  */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawShelfPlank() {
-    val plankH = 16.dp.toPx()
-    val top = size.height - plankH
+@Composable
+private fun ShelfPlank(
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
+    val texture = painterResource(R.drawable.shelf_wood)
+    Box(modifier.drawBehind { drawPlankEdges() }, contentAlignment = Alignment.Center) {
+        Image(
+            painter = texture,
+            contentDescription = null,
+            modifier = Modifier.matchParentSize(),
+            contentScale = ContentScale.Crop
+        )
+        // 压暗：隔板比背后的柜体深一档，层次才分得开。
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0x55000000), Color(0x40200F02), Color(0x70000000))
+                    )
+                )
+        )
+        content()
+    }
+}
+
+/** 隔板上沿高光、下沿暗线，做出层板的厚度。 */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPlankEdges() {
     drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(Color(0xFFF0DCBB), Color(0xFFD8B183), Color(0xFFA97B4A)),
-            startY = top,
-            endY = size.height
-        ),
-        topLeft = Offset(0f, top),
-        size = Size(size.width, plankH)
+        color = Color(0x55FFFFFF),
+        topLeft = Offset(0f, 0f),
+        size = Size(size.width, 1.5.dp.toPx())
     )
-    // 板子下沿的暗线，强调厚度
     drawRect(
-        color = Color(0x66000000),
+        color = Color(0x88000000),
         topLeft = Offset(0f, size.height - 2.dp.toPx()),
         size = Size(size.width, 2.dp.toPx())
-    )
-    // 板上沿的高光
-    drawRect(
-        color = Color(0x88FFFFFF),
-        topLeft = Offset(0f, top),
-        size = Size(size.width, 1.5.dp.toPx())
     )
 }
 

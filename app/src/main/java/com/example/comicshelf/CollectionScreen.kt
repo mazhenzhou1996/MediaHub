@@ -48,9 +48,9 @@ internal fun ComicCollectionScreen(
         }
     ) { padding ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            // 与书架一致：竖屏 4 列、横屏 6 列，向下滑动
+            // 与书架一致：竖屏 4 列、横屏 4 列，向下滑动
             val portrait = maxWidth < maxHeight
-            val columns = if (portrait) 4 else 6
+            val columns = 4
             val gap = 16.dp
             val cellWidth = (maxWidth - gap * (columns - 1)) / columns
             val maxCover = DpSize(cellWidth, cellWidth / 0.72f)

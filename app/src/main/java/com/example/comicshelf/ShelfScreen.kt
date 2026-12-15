@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -559,13 +560,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         }
                                     }
                                 } else {
-                                    // 横屏：一行 5 个，和竖屏一样上下滑动，不再左右翻页。
+                                    // 横屏：一行 4 个，和竖屏一样上下滑动，不再左右翻页。
                                     val gap = 16.dp
-                                    val cellWidth = (maxWidth - gap * 4) / 5
+                                    val cellWidth = (maxWidth - gap * 3) / 4
                                     val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
-                                        columns = GridCells.Fixed(5),
+                                        columns = GridCells.Fixed(4),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(gap),
                                         horizontalArrangement = Arrangement.spacedBy(gap),
@@ -984,14 +985,25 @@ internal fun ComicCard(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            comic.name,
-            // 漫画名一般较长，卡片上给两行。
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
-        )
+        Box(
+            // 名字条：蓝色底、白字，像书脊标签；名字下面是原木色的书架背景。
+            Modifier
+                .fillMaxWidth()
+                .background(ShelfBarBlue)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                comic.name,
+                // 漫画名一般较长，卡片上给两行。
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = Color.White
+            )
+        }
     }
 }
 
@@ -1086,13 +1098,24 @@ private fun ComicGroupCard(
             }
 
         Spacer(Modifier.height(6.dp))
-        Text(
-            group.name,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
-        )
+        Box(
+            // 合集名字条：同样蓝色底、白字。
+            Modifier
+                .fillMaxWidth()
+                .background(ShelfBarBlue)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                group.name,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = Color.White
+            )
+        }
     }
 }
 

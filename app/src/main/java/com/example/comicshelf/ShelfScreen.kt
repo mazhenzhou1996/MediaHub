@@ -3,12 +3,16 @@ package com.example.comicshelf
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -29,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +109,8 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var sectionName by rememberSaveable { mutableStateOf(ShelfSection.COMIC.name) }
     val section = runCatching { ShelfSection.valueOf(sectionName) }.getOrDefault(ShelfSection.COMIC)
+    // 木质书架纹理（drawable-nodpi/shelf_wood.jpg），铺在漫画书架网格背后。
+    val woodPainter = painterResource(id = R.drawable.shelf_wood)
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanToken by remember { mutableStateOf(0) }
@@ -412,7 +419,18 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                         }
                     }
                 } else {
-                    Column(Modifier.fillMaxSize().background(ShelfWood).padding(padding)) {
+                    Column(
+                            Modifier
+                                .fillMaxSize()
+                                .background(ShelfWood)
+                                .then(
+                                    // 木质书架纹理：整块背景铺满，卡片浮在木板上。
+                                    Modifier.drawBehind {
+                                        with(woodPainter) { draw(size, alpha = 1f) }
+                                    }
+                                )
+                                .padding(padding)
+                        ) {
                         if (comics.isNotEmpty()) {
                             var tagsExpanded by rememberSaveable { mutableStateOf(false) }
                             var queryInput by rememberSaveable { mutableStateOf(query) }
@@ -530,9 +548,10 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                 val portrait = maxWidth < maxHeight
                                 if (portrait) {
                                     // 竖屏：一行 4 个，向下滚动显示更多。
-                                    val gap = 16.dp
+                                    val gap = 22.dp
                                     val cellWidth = (maxWidth - gap * 3) / 4
-                                    val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
+                                    val cover = cellWidth - 18.dp
+                                    val maxCover = DpSize(cover, cover / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicGridState,
                                         columns = GridCells.Fixed(4),
@@ -561,9 +580,10 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     }
                                 } else {
                                     // 横屏：一行 4 个，和竖屏一样上下滑动，不再左右翻页。
-                                    val gap = 16.dp
+                                    val gap = 22.dp
                                     val cellWidth = (maxWidth - gap * 3) / 4
-                                    val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
+                                    val cover = cellWidth - 18.dp
+                                    val maxCover = DpSize(cover, cover / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
                                         columns = GridCells.Fixed(4),
@@ -951,6 +971,7 @@ internal fun ComicCard(
             Modifier
                 .width(coverWidth)
                 .height(coverHeight)
+                .shadow(7.dp, RectangleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
@@ -984,11 +1005,11 @@ internal fun ComicCard(
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(9.dp))
         Box(
             // 名字条：蓝色底、白字，像书脊标签；名字下面是原木色的书架背景。
             Modifier
-                .fillMaxWidth()
+                .width(coverWidth)
                 .background(ShelfBarBlue)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
@@ -1040,7 +1061,7 @@ private fun ComicGroupCard(
         Modifier.fillMaxWidth().clickable(onClick = onOpen),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-            Box(Modifier.width(coverWidth).height(coverHeight)) {
+            Box(Modifier.width(coverWidth).height(coverHeight).shadow(7.dp, RectangleShape)) {
                 // 从最靠右的一部画起，依次被前面的封面压住，只在右侧露出一条边。
                 for (index in backCount downTo 1) {
                     Box(
@@ -1097,11 +1118,11 @@ private fun ComicGroupCard(
                 }
             }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(9.dp))
         Box(
             // 合集名字条：同样蓝色底、白字。
             Modifier
-                .fillMaxWidth()
+                .width(coverWidth)
                 .background(ShelfBarBlue)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center

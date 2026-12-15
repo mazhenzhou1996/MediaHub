@@ -10,6 +10,10 @@ Mediary 是一个面向 Android 平板的本地媒体库应用，把漫画、视
 - 最低系统：Android 8.0（API 26）
 - 目标 SDK：35
 
+## 安装
+
+<https://github.com/mazhenzhou1996/Mediary/releases>
+
 ## 功能概览
 
 ### 漫画书架与阅读器
@@ -141,12 +145,6 @@ Windows PowerShell：
 ```text
 app/build/outputs/apk/debug/app-debug.apk
 ```
-
-## 安装
-
-将 Debug APK 安装到 Android 8.0 及以上设备即可。覆盖安装不会改变包名，原有应用数据和阅读进度会保留。
-
-首次使用时，在应用内分别为漫画、视频、小说和音乐选择对应文件夹。若需要保存标签或作者信息，请授予所选目录的读写权限。
 
 ## 数据与隐私
 

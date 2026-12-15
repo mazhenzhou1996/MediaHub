@@ -77,8 +77,6 @@ internal fun MediaShelfScreen(
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var sortByViews by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
 
     val allTags = items.flatMap(tagsFor).distinct().sorted()
     LaunchedEffect(allTags) {
@@ -95,7 +93,8 @@ internal fun MediaShelfScreen(
         tagMatches && textMatches
     }
 
-    val orderedItems = if (sortByViews && viewsFor != null) {
+    // 浏览量从高到低：默认就按这个顺序排，浏览量相同保持原顺序。
+    val orderedItems = if (viewsFor != null) {
         visibleItems.sortedByDescending { viewsFor(it) }
     } else {
         visibleItems
@@ -111,25 +110,7 @@ internal fun MediaShelfScreen(
                     }
                 },
                 actions = {
-                    if (viewsFor != null) {
-                        Box {
-                            TextButton(onClick = { sortMenuOpen = true }) {
-                                Text(if (sortByViews) "浏览量" else "排序")
-                            }
-                            DropdownMenu(
-                                expanded = sortMenuOpen,
-                                onDismissRequest = { sortMenuOpen = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("浏览量") },
-                                    onClick = {
-                                        sortByViews = true
-                                        sortMenuOpen = false
-                                    }
-                                )
-                            }
-                        }
-                    }
+
                     // 搜索图标放在"重新扫描"左边：按名称或标签筛选。
                     IconButton(onClick = {
                         searchOpen = !searchOpen

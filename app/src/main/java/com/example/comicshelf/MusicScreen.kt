@@ -36,6 +36,7 @@ internal fun MusicSection(
     var scanToken by remember { mutableStateOf(0) }
     val tagsByItem = remember { mutableStateMapOf<String, List<String>>() }
     val authorByItem = remember { mutableStateMapOf<String, String>() }
+    val viewsByItem = remember { mutableStateMapOf<String, Int>() }
     val scope = rememberCoroutineScope()
     var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
     var sliding by remember { mutableStateOf(false) }
@@ -44,6 +45,14 @@ internal fun MusicSection(
     fun tagsFor(item: MediaItem): List<String> = tagsByItem[item.key].orEmpty()
 
     fun authorFor(item: MediaItem): String = authorByItem[item.key].orEmpty()
+
+    fun viewsFor(item: MediaItem): Int = viewsByItem[item.key] ?: 0
+
+    fun bumpViews(item: MediaItem) {
+        val value = viewsFor(item) + 1
+        viewsByItem[item.key] = value
+        prefs.edit().putInt("mviews_${item.key}", value).apply()
+    }
 
     fun updateTags(item: MediaItem, tags: List<String>) {
         val cleaned = tags.map(String::trim).filter { it.isNotEmpty() }.distinct()
@@ -73,7 +82,10 @@ internal fun MusicSection(
         if (scanToken == 0 && tracks.isNotEmpty() &&
             LibraryCache.folderOf(context, "music") == uri.toString()
         ) {
-            tracks.forEach { tagsByItem[it.key] = readTags(prefs, it.uri) }
+            tracks.forEach {
+                tagsByItem[it.key] = readTags(prefs, it.uri)
+                viewsByItem[it.key] = prefs.getInt("mviews_${it.key}", 0)
+            }
             loading = false
             return@LaunchedEffect
         }
@@ -95,6 +107,7 @@ internal fun MusicSection(
             }
             found.forEachIndexed { index, media ->
                 tagsByItem[media.key] = readTags(prefs, media.uri)
+                viewsByItem[media.key] = prefs.getInt("mviews_${media.key}", 0)
                 val meta = metas.getOrNull(index)
                 if (meta != null) {
                     if (meta.tags.isNotEmpty()) tagsByItem[media.key] = meta.tags
@@ -128,6 +141,7 @@ internal fun MusicSection(
             kind = MediaKind.MUSIC,
             item = detail,
             tags = tagsFor(detail),
+            views = viewsFor(detail),
             author = authorFor(detail),
             onEditAuthor = { updateAuthor(detail, it) },
             onBack = { detailUri = null },
@@ -151,7 +165,11 @@ internal fun MusicSection(
         onMenu = onMenu,
         onPickFolder = onPickFolder,
         onRescan = { scanToken++ },
-        onOpen = { detailUri = it.uri.toString() },
+        onOpen = {
+            bumpViews(it)
+            detailUri = it.uri.toString()
+        },
+        viewsFor = ::viewsFor,
         topContent = {
             playback.track?.let { item ->
                 MusicTopPlayer(

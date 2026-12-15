@@ -252,11 +252,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
         return tagMatches && textMatches
     }
 
-    // 合集内任意一部符合条件就显示整个合集。
+    // 合集内任意一部符合条件就显示整个合集；排序按合集里最高浏览量的那本，从高到低。
     val visibleGroups = groups.filter { group ->
         // 注意：needle 为空时 contains("") 恒为真，会把标签筛选整个短路掉，必须先判空。
         (needle.isNotEmpty() && group.name.contains(needle, ignoreCase = true)) ||
             group.comics.any(::comicMatches)
+    }.sortedByDescending { group ->
+        group.comics.maxOfOrNull { comicViews[it.key] ?: 0 } ?: 0
     }
 
     val readerComic = comics.firstOrNull { it.uri.toString() == readerUri }
@@ -295,8 +297,11 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
 
     val collectionGroup = groups.firstOrNull { it.key == collectionKey }
     if (collectionGroup != null) {
+        // 合集内部也按浏览量从高到低排。
         ComicCollectionScreen(
-            group = collectionGroup,
+            group = collectionGroup.copy(
+                comics = collectionGroup.comics.sortedByDescending { comicViews[it.key] ?: 0 }
+            ),
             tagsFor = ::tagsFor,
             onBack = { collectionKey = null },
             onOpenComic = { detailUri = it.uri.toString() }

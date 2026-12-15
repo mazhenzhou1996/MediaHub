@@ -151,8 +151,8 @@ internal fun ComicDetailScreen(
             val infoBlock: @Composable () -> Unit = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
-                        // 可长按选中其中一部分复制；右侧按钮一键复制整个文件名。
-                        SelectionContainer(Modifier.weight(1f)) {
+                        // 长按可选中其中一部分复制（不再放"复制"整名按钮）。
+                        SelectionContainer(Modifier.fillMaxWidth()) {
                             Text(
                                 comic.name,
                                 style = MaterialTheme.typography.headlineSmall,
@@ -161,10 +161,6 @@ internal fun ComicDetailScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        TextButton(onClick = {
-                            clipboard.setText(AnnotatedString(comic.name))
-                            Toast.makeText(context, "已复制文件名", Toast.LENGTH_SHORT).show()
-                        }) { Text("复制") }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(

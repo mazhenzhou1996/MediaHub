@@ -10,6 +10,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +43,7 @@ internal fun ComicDetailScreen(
     comic: Comic,
     tags: List<String>,
     author: String = "",
+    views: Int = 0,
     onBack: () -> Unit,
     onRead: () -> Unit,
     onAddTag: (String) -> Unit,
@@ -221,6 +227,22 @@ internal fun ComicDetailScreen(
                         )
                     }
 
+                    // 页数下面一行：眼睛图标 + 浏览数
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EyeIcon(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            "$views",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "标签",
@@ -359,3 +381,18 @@ internal fun TagEditorDialog(
     )
 }
 
+
+/** 眼睛图标（画出来的，不依赖扩展图标库），后面跟浏览数。 */
+@Composable
+internal fun EyeIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path()
+        path.moveTo(w * 0.04f, h / 2f)
+        path.quadraticTo(w / 2f, -h * 0.10f, w * 0.96f, h / 2f)
+        path.quadraticTo(w / 2f, h * 1.10f, w * 0.04f, h / 2f)
+        drawPath(path, color = color, style = Stroke(width = h * 0.11f))
+        drawCircle(color = color, radius = h * 0.15f, center = Offset(w / 2f, h / 2f))
+    }
+}

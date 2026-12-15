@@ -74,6 +74,21 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     // 顶栏放大镜：展开/收起书名+标签搜索框。
     var comicSearchOpen by rememberSaveable { mutableStateOf(false) }
     // 滚动位置提升到最外层：打开详情/阅读器时书架子树会被销毁，状态不能跟着丢。
+    // 浏览数：打开阅读器算一次，存本地。
+    val comicViews = remember { mutableStateMapOf<String, Int>() }
+    fun bumpComicViews(comic: Comic) {
+        val value = (comicViews[comic.key] ?: 0) + 1
+        comicViews[comic.key] = value
+        prefs.edit().putInt("cviews_${comic.key}", value).apply()
+    }
+    // 启动/重扫后把历史浏览数读回来。
+    LaunchedEffect(comics) {
+        comics.forEach { comic ->
+            if (!comicViews.containsKey(comic.key)) {
+                comicViews[comic.key] = prefs.getInt("cviews_${comic.key}", 0)
+            }
+        }
+    }
     val comicGridState = rememberLazyGridState()
     // 横屏也改成上下滚动（6 列），不再左右翻页；位置同样提升到最外层。
     val comicLandscapeGridState = rememberLazyGridState()
@@ -264,8 +279,12 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
             comic = detailComic,
             tags = tagsFor(detailComic),
             author = authorFor(detailComic),
+            views = comicViews[detailComic.key] ?: 0,
             onBack = { detailUri = null },
-            onRead = { readerUri = detailUri },
+            onRead = {
+                bumpComicViews(detailComic)
+                readerUri = detailUri
+            },
             onAddTag = { updateTags(detailComic, tagsFor(detailComic) + it) },
             onRemoveTag = { updateTags(detailComic, tagsFor(detailComic) - it) },
             onEditAuthor = { updateAuthor(detailComic, it) },

@@ -128,6 +128,21 @@ internal fun MediaShelfScreen(
                             }
                         }
                     }
+                    // 搜索图标放在"重新扫描"左边：按名称或标签筛选。
+                    IconButton(onClick = {
+                        searchOpen = !searchOpen
+                        if (!searchOpen) query = ""
+                    }) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = "搜索名称或标签",
+                            tint = if (searchOpen || query.isNotEmpty()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                     TextButton(onClick = onRescan) { Text("重新扫描") }
                 }
             )
@@ -168,21 +183,7 @@ internal fun MediaShelfScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = {
-                            searchOpen = !searchOpen
-                            if (!searchOpen) query = ""
-                        }) {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = "搜索",
-                                tint = if (searchOpen || query.isNotEmpty()) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
                         }
-                    }
                     if (searchOpen) {
                         OutlinedTextField(
                             value = query,

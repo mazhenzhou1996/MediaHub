@@ -444,3 +444,17 @@ internal fun RotateIcon(tint: Color, modifier: Modifier = Modifier) {
         drawPath(path, tint)
     }
 }
+
+/** 把播放器抓到的当前帧压成封面小图（AVI/WMV 取不到帧时兜底）。 */
+internal fun saveVideoCoverFromBitmap(context: Context, item: MediaItem, frame: Bitmap): Boolean {
+    return runCatching {
+        val width = 360
+        val height = (frame.height.toFloat() * width / frame.width).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(frame, width, height, true)
+        val target = videoCoverFile(context, item)
+        target.parentFile?.mkdirs()
+        target.outputStream().use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, 85, out) }
+        if (scaled !== frame) scaled.recycle()
+        target.isFile && target.length() > 0L
+    }.getOrDefault(false)
+}

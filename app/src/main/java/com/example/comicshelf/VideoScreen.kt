@@ -286,7 +286,11 @@ private fun VideoCard(item: MediaItem, onOpen: () -> Unit) {
  * 对外保持和原来 MediaPlayer 差不多的调用方式，方便界面层不用大改。
  */
 internal class VlcEngine(private val context: Context) {
-    val libVlc = LibVLC(context.applicationContext, arrayListOf("--no-drop-late-frames", "--no-skip-frames"))
+    // -vv：把解码/渲染日志打到 logcat（tag=VLC），AVI/WMV 出问题时好定位。
+    val libVlc = LibVLC(
+        context.applicationContext,
+        arrayListOf("--no-drop-late-frames", "--no-skip-frames")
+    )
     val player = MediaPlayer(libVlc)
 
     var onPrepared: (() -> Unit)? = null
@@ -312,19 +316,24 @@ internal class VlcEngine(private val context: Context) {
         }
     }
 
+    private var videoLayout: VLCVideoLayout? = null
+
     fun attach(layout: VLCVideoLayout) {
-        runCatching { player.attachViews(layout, null, false, false) }
+        videoLayout = layout
+        // 用 TextureView 输出：SurfaceView 在 Compose 里经常黑屏（有声音没画面）。
+        runCatching { player.attachViews(layout, null, false, true) }
     }
 
     private var pfd: android.os.ParcelFileDescriptor? = null
 
-    fun load(uri: Uri) {
+    fun load(uri: Uri, softwareOnly: Boolean = false) {
         // content:// 直接交给 VLC 打不开，先拿到文件描述符再让它按 fd 打开。
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: throw IllegalStateException("无法打开视频文件")
         pfd = descriptor
         val media = Media(libVlc, descriptor.fileDescriptor)
-        runCatching { media.setHWDecoderEnabled(true, false) }
+        // 关掉硬解：AVI/WMV 这类老编码走 MediaCodec 会黑屏，软解更稳。
+        runCatching { media.setHWDecoderEnabled(false, false) }
         player.media = media
         runCatching { media.release() }
         player.play()
@@ -340,6 +349,22 @@ internal class VlcEngine(private val context: Context) {
 
     fun seekTo(ms: Int) {
         runCatching { player.time = ms.coerceAtLeast(0).toLong() }
+    }
+
+    /** 把当前画面抓成一张位图（AVI/WMV 取不到帧时用它兜底生成封面）。 */
+    fun captureFrame(): android.graphics.Bitmap? {
+        val root = videoLayout ?: return null
+        fun findTexture(view: android.view.View): android.view.TextureView? {
+            if (view is android.view.TextureView) return view
+            if (view is android.view.ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    findTexture(view.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
+        }
+        val texture = findTexture(root) ?: return null
+        return runCatching { texture.bitmap }.getOrNull()
     }
 
     fun release() {
@@ -486,7 +511,9 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
             error = text
             playing = false
         }
-        runCatching { player.load(item.uri) }
+        val ext = item.fileName.substringAfterLast('.', "").lowercase()
+        val softwareOnly = ext in setOf("avi", "wmv", "rmvb", "rm", "flv")
+        runCatching { player.load(item.uri, softwareOnly) }
             .onFailure { error = "无法播放该视频：${it.message ?: "未知错误"}" }
     }
 
@@ -498,6 +525,26 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                 if (d > 0) durationMs = d.toInt()
             }
             delay(500)
+        }
+    }
+
+    // 没有封面的视频（AVI/WMV 常见）：播到第一屏有画面时截一张，存成封面。
+    LaunchedEffect(prepared, playing) {
+        if (!prepared) return@LaunchedEffect
+        val target = videoCoverFile(context, item)
+        if (target.isFile && target.length() > 0L) return@LaunchedEffect
+        var waited = 0
+        while (waited < 6000 && player.currentPosition < 1200L) {
+            delay(300)
+            waited += 300
+            if (!player.isPlaying) break
+        }
+        val frame = runCatching { player.captureFrame() }.getOrNull()
+        if (frame != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { saveVideoCoverFromBitmap(context, item, frame) }
+                frame.recycle()
+            }
         }
     }
 

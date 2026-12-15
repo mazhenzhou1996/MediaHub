@@ -422,6 +422,7 @@ internal fun MediaDetailScreen(
     item: MediaItem,
     tags: List<String>,
     views: Int? = null,
+    chapterText: String? = null,
     author: String = "",
     onEditAuthor: (String) -> Unit = {},
     onBack: () -> Unit,
@@ -609,21 +610,38 @@ internal fun MediaDetailScreen(
                         )
                         TextButton(onClick = { authorEditorOpen = true }) { Text("编辑") }
                     }
-                    if (views != null) {
+                    if (chapterText != null) {
                         Text(
-                            "浏览量：$views",
+                            chapterText,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        when (kind) {
-                            MediaKind.NOVEL -> "TXT"
-                            else -> "时长：" + (durationMs?.let { formatDuration(it) } ?: "读取中…")
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (views != null) {
+                        // 跟漫画详情页一致：小眼睛 + 数值。
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            EyeIcon(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                "$views",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    // 小说不显示文件格式（TXT），视频/音乐继续显示时长。
+                    if (kind != MediaKind.NOVEL) {
+                        Text(
+                            "时长：" + (durationMs?.let { formatDuration(it) } ?: "读取中…"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
                     Spacer(Modifier.height(4.dp))
                     Text(

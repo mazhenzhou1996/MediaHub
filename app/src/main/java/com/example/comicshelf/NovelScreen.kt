@@ -161,11 +161,19 @@ internal fun NovelSection(
 
     val detail = novels.firstOrNull { it.uri.toString() == detailUri }
     if (detail != null) {
+        // 章数：后台读一遍正文数章节标题，不阻塞界面。
+        var chapterCount by remember(detail.key) { mutableStateOf<Int?>(null) }
+        LaunchedEffect(detail.key) {
+            chapterCount = withContext(Dispatchers.IO) {
+                runCatching { countNovelChapters(context, detail) }.getOrNull()
+            }
+        }
         MediaDetailScreen(
             kind = MediaKind.NOVEL,
             item = detail,
             tags = tagsFor(detail),
             views = viewsFor(detail),
+            chapterText = chapterCount?.takeIf { it > 0 }?.let { "共 $it 章" },
             author = authorFor(detail),
             onEditAuthor = { updateAuthor(detail, it) },
             onBack = { detailUri = null },
@@ -616,8 +624,9 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
                                         Column(Modifier.fillMaxWidth()) {
                                             Text(
                                                 chapterLabelAt(result.first),
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                fontSize = 13.sp,
+                                                // 章节标签用纯黑，跟下面的正文区分开。
+                                                color = Color.Black,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -835,4 +844,15 @@ private fun highlightSnippet(line: String, keyword: String): AnnotatedString {
             index = snippet.indexOf(keyword, ignoreCase = true, startIndex = index + keyword.length)
         }
     }
+}
+
+/** 数一下正文里有多少章节标题（规则与阅读器目录一致）。 */
+internal suspend fun countNovelChapters(context: android.content.Context, item: MediaItem): Int {
+    val text = loadNovelText(context, item)
+    val regex = Regex(
+        """^(第\s*[0-9一二三四五六七八九十百千万零两]+\s*[章节回卷部篇集]|序章|楔子|番外|尾声|Chapter\s+\d+)""",
+        RegexOption.IGNORE_CASE
+    )
+    return text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        .count { it.length <= 40 && regex.containsMatchIn(it) }
 }

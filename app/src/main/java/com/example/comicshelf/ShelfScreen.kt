@@ -535,13 +535,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         }
                                     }
                                 } else {
-                                    // 横屏：一行 6 个，和竖屏一样上下滑动，不再左右翻页。
+                                    // 横屏：一行 5 个，和竖屏一样上下滑动，不再左右翻页。
                                     val gap = 16.dp
-                                    val cellWidth = (maxWidth - gap * 5) / 6
+                                    val cellWidth = (maxWidth - gap * 4) / 5
                                     val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
-                                        columns = GridCells.Fixed(6),
+                                        columns = GridCells.Fixed(5),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(gap),
                                         horizontalArrangement = Arrangement.spacedBy(gap),
@@ -962,7 +962,8 @@ internal fun ComicCard(
         Spacer(Modifier.height(6.dp))
         Text(
             comic.name,
-            maxLines = 1,
+            // 漫画名一般较长，卡片上给两行。
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium
@@ -1063,7 +1064,7 @@ private fun ComicGroupCard(
         Spacer(Modifier.height(6.dp))
         Text(
             group.name,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium

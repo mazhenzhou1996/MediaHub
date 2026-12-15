@@ -108,7 +108,6 @@ internal fun MediaShelfScreen(
     } else {
         visibleItems
     }
-    val shelfWood = painterResource(R.drawable.shelf_wood)
     val shelfContext = LocalContext.current
 
     DisposableEffect(woodStyle) {
@@ -199,7 +198,7 @@ internal fun MediaShelfScreen(
                     .padding(padding)
                     .then(
                         if (woodStyle) {
-                            Modifier.drawBehind { with(shelfWood) { draw(size) } }
+                            Modifier.background(ShelfWood)
                         } else {
                             Modifier.padding(horizontal = 16.dp)
                         }
@@ -256,7 +255,9 @@ internal fun MediaShelfScreen(
                             }
                         )
                     }
-                    Spacer(Modifier.height(if (woodStyle) 12.dp else 8.dp))
+                    if (!woodStyle) {
+                        Spacer(Modifier.height(8.dp))
+                    }
                 }
 
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -283,12 +284,17 @@ internal fun MediaShelfScreen(
                         val portrait = maxWidth < maxHeight
                         // 竖屏视频一行 2 个，封面看得清；其余竖屏一行 4 个、横屏一行 6 个。
                         val columns = when {
+                            woodStyle -> 5
                             portrait && kind == MediaKind.VIDEO -> 2
                             portrait -> 4
                             kind == MediaKind.VIDEO -> 4
                             else -> 6
                         }
-                        val gap = if (portrait && kind == MediaKind.VIDEO) 12.dp else 16.dp
+                        val gap = when {
+                            woodStyle -> 0.dp
+                            portrait && kind == MediaKind.VIDEO -> 12.dp
+                            else -> 16.dp
+                        }
                         val cellWidth = (maxWidth - gap * (columns - 1)) / columns
                         val maxCover = if (woodStyle) {
                             val topGap = 12.dp
@@ -298,7 +304,7 @@ internal fun MediaShelfScreen(
                             } else {
                                 cellWidth / 0.72f
                             }
-                            val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 12.dp)
+                            val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 18.dp)
                             DpSize(coverW, coverH)
                         } else {
                             DpSize(cellWidth, cellWidth / 0.72f)
@@ -326,8 +332,11 @@ internal fun MediaShelfScreen(
                                 columns = GridCells.Fixed(columns),
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(if (woodStyle) 0.dp else gap),
-                                horizontalArrangement = Arrangement.spacedBy(gap),
-                                contentPadding = PaddingValues(bottom = if (woodStyle) 0.dp else 28.dp)
+                                horizontalArrangement = Arrangement.spacedBy(if (woodStyle) 0.dp else gap),
+                                contentPadding = PaddingValues(
+                                    top = if (woodStyle) 0.dp else 0.dp,
+                                    bottom = if (woodStyle) 0.dp else 28.dp
+                                )
                             ) {
                                 items(orderedItems, key = { it.key }) { item ->
                                     if (woodStyle) {

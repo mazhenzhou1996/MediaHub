@@ -572,14 +572,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             ) {
                                 val portrait = maxWidth < maxHeight
                                 if (portrait) {
-                                    // 竖屏：一行 4 个，向下滚动显示更多。
-                                    // 间距由卡片自身的内边距承担，格子之间不留缝，隔板才能连成整层。
-                                    val cellWidth = maxWidth / 4
-                                    val cover = cellWidth - 20.dp
+                                    // 竖屏：一行 5 个，向下滚动显示更多。
+                                    val cellWidth = maxWidth / 5
+                                    val cover = cellWidth - 16.dp
                                     val maxCover = DpSize(cover, cover / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicGridState,
-                                        columns = GridCells.Fixed(4),
+                                        columns = GridCells.Fixed(5),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
@@ -604,14 +603,23 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         }
                                     }
                                 } else {
-                                    // 横屏：一行 4 个，和竖屏一样上下滑动，不再左右翻页。
-                                    // 间距由卡片自身的内边距承担，格子之间不留缝，隔板才能连成整层。
-                                    val cellWidth = maxWidth / 4
-                                    val cover = cellWidth - 20.dp
-                                    val maxCover = DpSize(cover, cover / 0.72f)
+                                    // 横屏：一行 5 个；按可用高度反推封面尺寸，保证一屏正好两行。
+                                    val plankH = 56.dp
+                                    val topGap = 10.dp
+                                    val bottomPad = 28.dp
+                                    val rowBudget = (maxHeight - bottomPad) / 2
+                                    var coverH = rowBudget - plankH - topGap
+                                    var coverW = coverH * 0.72f
+                                    val cellW = maxWidth / 5
+                                    val maxW = cellW - 24.dp
+                                    if (coverW > maxW) {
+                                        coverW = maxW
+                                        coverH = coverW / 0.72f
+                                    }
+                                    val maxCover = DpSize(coverW, coverH)
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
-                                        columns = GridCells.Fixed(4),
+                                        columns = GridCells.Fixed(5),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
@@ -969,6 +977,7 @@ internal fun ComicCard(
     onOpen: () -> Unit
 ) {
     val context = LocalContext.current
+    val cardWood = painterResource(R.drawable.shelf_wood)
     var coverReady by remember(comic.key) { mutableStateOf(cover.isFile) }
     var pageCount by remember(comic.key) { mutableStateOf(cachedPageCount(context, comic)) }
 
@@ -992,7 +1001,9 @@ internal fun ComicCard(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(top = 20.dp),
+            // 背板木纹画在卡片自身上，随网格一起滚动，而不是固定在屏幕上。
+            .drawBehind { with(cardWood) { draw(size) } }
+            .padding(top = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -1037,7 +1048,7 @@ internal fun ComicCard(
         ShelfPlank(
             Modifier
                 .fillMaxWidth()
-                .height(58.dp)
+                .height(56.dp)
         ) {
             Text(
                 comic.name,
@@ -1066,6 +1077,7 @@ private fun ComicGroupCard(
     onOpen: () -> Unit
 ) {
     val context = LocalContext.current
+    val cardWood = painterResource(R.drawable.shelf_wood)
     val members = remember(group.key) { group.comics.take(4) }
     val files = remember(group.key) { members.map { coverFile(context, it) } }
     var ready by remember(group.key) { mutableStateOf(files.all { it.isFile }) }
@@ -1088,7 +1100,9 @@ private fun ComicGroupCard(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(top = 20.dp),
+            // 背板木纹画在卡片自身上，随网格一起滚动，而不是固定在屏幕上。
+            .drawBehind { with(cardWood) { draw(size) } }
+            .padding(top = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
             Box(Modifier.width(coverWidth).height(coverHeight).shadow(7.dp, RectangleShape)) {
@@ -1152,7 +1166,7 @@ private fun ComicGroupCard(
         ShelfPlank(
             Modifier
                 .fillMaxWidth()
-                .height(58.dp)
+                .height(56.dp)
         ) {
             Text(
                 group.name,

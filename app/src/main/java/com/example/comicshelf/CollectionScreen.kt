@@ -48,13 +48,26 @@ internal fun ComicCollectionScreen(
         }
     ) { padding ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            // 与书架一致：竖屏 4 列、横屏 4 列，向下滑动
+            // 与书架一致：每行 5 个；横屏按高度反推封面，一屏约两行。
             val portrait = maxWidth < maxHeight
-            val columns = 4
-            val gap = 16.dp
-            val cellWidth = maxWidth / columns
-            val cover = cellWidth - 20.dp
-            val maxCover = DpSize(cover, cover / 0.72f)
+            val columns = 5
+            val maxCover = if (portrait) {
+                val cover = maxWidth / columns - 16.dp
+                DpSize(cover, cover / 0.72f)
+            } else {
+                val plankH = 56.dp
+                val topGap = 10.dp
+                val bottomPad = 28.dp
+                val rowBudget = (maxHeight - bottomPad) / 2
+                var coverH = rowBudget - plankH - topGap
+                var coverW = coverH * 0.72f
+                val maxW = maxWidth / columns - 24.dp
+                if (coverW > maxW) {
+                    coverW = maxW
+                    coverH = coverW / 0.72f
+                }
+                DpSize(coverW, coverH)
+            }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 modifier = Modifier.fillMaxSize(),

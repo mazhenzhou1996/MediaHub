@@ -47,7 +47,7 @@ internal fun ComicCollectionScreen(
             )
         }
     ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
             // 与书架一致：每行 5 个；横屏按高度反推封面，一屏约两行。
             val portrait = maxWidth < maxHeight
             val columns = 5
@@ -55,13 +55,12 @@ internal fun ComicCollectionScreen(
                 val cover = maxWidth / columns - 16.dp
                 DpSize(cover, cover / 0.72f)
             } else {
-                val plankH = 56.dp
-                val topGap = 10.dp
-                val bottomPad = 28.dp
-                val rowBudget = (maxHeight - bottomPad) / 2
+                val plankH = 52.dp
+                val topGap = 6.dp
+                val rowBudget = maxHeight / 2
                 var coverH = rowBudget - plankH - topGap
                 var coverW = coverH * 0.72f
-                val maxW = maxWidth / columns - 24.dp
+                val maxW = maxWidth / columns - 18.dp
                 if (coverW > maxW) {
                     coverW = maxW
                     coverH = coverW / 0.72f
@@ -73,7 +72,7 @@ internal fun ComicCollectionScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
                 horizontalArrangement = Arrangement.spacedBy(0.dp),
-                contentPadding = PaddingValues(bottom = 28.dp)
+                contentPadding = PaddingValues(0.dp)
             ) {
                 items(group.comics, key = { it.uri.toString() }) { comic ->
                     ComicCard(

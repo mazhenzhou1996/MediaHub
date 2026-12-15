@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,6 +71,8 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     val authorByComic = remember { mutableStateMapOf<String, String>() }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var query by remember { mutableStateOf("") }
+    // 顶栏放大镜：展开/收起书名+标签搜索框。
+    var comicSearchOpen by rememberSaveable { mutableStateOf(false) }
     // 滚动位置提升到最外层：打开详情/阅读器时书架子树会被销毁，状态不能跟着丢。
     val comicGridState = rememberLazyGridState()
     // 横屏也改成上下滚动（6 列），不再左右翻页；位置同样提升到最外层。
@@ -337,6 +340,23 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             }
                         },
                         actions = {
+                            // 搜索图标放在"重新扫描"左边：按书名或标签筛选。
+                            IconButton(onClick = {
+                                comicSearchOpen = !comicSearchOpen
+                                if (!comicSearchOpen) {
+                                    query = ""
+                                }
+                            }) {
+                                Icon(
+                                    Icons.Default.Search,
+                                    contentDescription = "搜索书名或标签",
+                                    tint = if (comicSearchOpen || query.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
                             TextButton(onClick = { scanToken++ }) { Text("重新扫描") }
                         }
                     )
@@ -398,7 +418,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         )
                                     }
                                 }
-                                if (tagsExpanded) {
+                                if (tagsExpanded || comicSearchOpen) {
                                     Row(
                                         Modifier.fillMaxWidth().padding(top = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically

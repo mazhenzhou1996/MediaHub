@@ -31,8 +31,14 @@ internal fun ComicCollectionScreen(
     BackHandler { onBack() }
 
     Scaffold(
+        containerColor = ShelfWood,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = ShelfBarBlue,
+                    titleContentColor = androidx.compose.ui.graphics.Color.White,
+                    navigationIconContentColor = androidx.compose.ui.graphics.Color.White
+                ),
                 title = {
                     Text(
                         "${group.name}（${group.comics.size}）",
@@ -42,21 +48,27 @@ internal fun ComicCollectionScreen(
                     )
                 },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("返回") }
+                    TextButton(
+                        onClick = onBack,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = androidx.compose.ui.graphics.Color.White
+                        )
+                    ) { Text("返回") }
                 }
             )
         }
     ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             // 与书架一致：每行 5 个；横屏按高度反推封面，一屏约两行。
             val portrait = maxWidth < maxHeight
             val columns = 5
+            val fillerCount = (columns - group.comics.size % columns) % columns
             val maxCover = if (portrait) {
                 val cover = maxWidth / columns - 16.dp
                 DpSize(cover, cover / 0.72f)
             } else {
                 val plankH = 52.dp
-                val topGap = 6.dp
+                val topGap = 12.dp
                 val rowBudget = maxHeight / 2
                 var coverH = rowBudget - plankH - topGap
                 var coverW = coverH * 0.72f
@@ -82,6 +94,7 @@ internal fun ComicCollectionScreen(
                         onOpen = { onOpenComic(comic) }
                     )
                 }
+                items(fillerCount) { EmptyShelfCell(maxCover) }
             }
         }
     }

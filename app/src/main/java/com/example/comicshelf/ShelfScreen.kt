@@ -41,8 +41,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -63,8 +65,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 
 // 漫画书架配色：顶栏蓝色、标签带白色、网格原木木质色。
-private val ShelfBarBlue = Color(0xFF2F6BD8)
-private val ShelfWood = Color(0xFFDDBE8E)
+internal val ShelfBarBlue = Color(0xFF2F6BD8)
+internal val ShelfWood = Color(0xFFDDBE8E)
 
 private enum class ShelfSection(val title: String) {
     COMIC("漫画"),
@@ -148,6 +150,15 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
+    // 漫画顶栏是蓝色，状态栏图标改用浅色；离开漫画页后恢复深色图标。
+    DisposableEffect(Unit) {
+        val activityWindow = (context as? android.app.Activity)?.window
+        val controller = activityWindow?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, it.decorView)
+        }
+        controller?.isAppearanceLightStatusBars = false
+        onDispose { controller?.isAppearanceLightStatusBars = true }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP &&
@@ -344,6 +355,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
         Box(Modifier.fillMaxSize()) {
         if (showSettingsScreen) {
             Scaffold(
+                containerColor = ShelfWood,
                 topBar = {
                     TopAppBar(
                         title = { Text("设置", fontWeight = FontWeight.Bold) },
@@ -385,6 +397,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
             }
         } else {
             Scaffold(
+                containerColor = ShelfWood,
                 topBar = {
                     AnimatedVisibility(
                         visible = !scrolledAway,
@@ -443,13 +456,29 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                         }
                     }
                 } else {
-                    Column(
+                    Box(
                             Modifier
                                 .fillMaxSize()
-                                // 木纹由每张卡片自己绘制并随网格滚动；这里只保留同色兜底（过度滚动区域）。
+                                // 网格本身铺满整屏；木纹由卡片携带并随内容滚动，这里只做同色兜底。
                                 .background(ShelfWood)
-                                .padding(padding)
                         ) {
+                        val density = LocalDensity.current
+                        val statusBarDp = with(density) {
+                            WindowInsets.statusBars.getTop(density).toDp()
+                        }
+                        val fixedTopBarDp = 64.dp
+                        var tagsHeightPx by remember { mutableStateOf(0) }
+                        val measuredTagsDp = with(density) { tagsHeightPx.toDp() }
+                        // 头部高度只在展开时更新并锁定；收起动画/标签折叠不改变网格内边距，防止跳变。
+                        var headerDp by remember(landscapeNow) {
+                            mutableStateOf(statusBarDp + fixedTopBarDp)
+                        }
+                        SideEffect {
+                            if (!scrolledAway) {
+                                val total = statusBarDp + fixedTopBarDp + measuredTagsDp
+                                if (total > headerDp) headerDp = total
+                            }
+                        }
                         if (comics.isNotEmpty()) {
                             var tagsExpanded by rememberSaveable { mutableStateOf(false) }
                             var queryInput by rememberSaveable { mutableStateOf(query) }
@@ -457,7 +486,12 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             val tagsHidden = scrolledAway
                             Column(
                                 Modifier
+                                    .align(Alignment.TopCenter)
                                     .fillMaxWidth()
+                                    .padding(top = statusBarDp + fixedTopBarDp)
+                                    .onSizeChanged { size ->
+                                        if (size.height > 0) tagsHeightPx = size.height
+                                    }
                                     .clipToBounds()
                                     .then(if (tagsHidden) Modifier.height(0.dp) else Modifier)
                                     .background(Color.White)
@@ -538,7 +572,6 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
                         }
 
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -557,28 +590,18 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             else -> null
                         }
                         if (emptyText != null) {
-                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         } else {
                             BoxWithConstraints(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
+                                Modifier.fillMaxSize()
                             ) {
                                 val portrait = maxWidth < maxHeight
-                                // 顶栏/标签收起时可用高度会变大；封面高度锁定为标签展开时的较小值，
-                                // 收起动画期间不再反复重算封面尺寸，避免网格重新测量和图片重排。
-                                var expandedHeight by remember(landscapeNow) {
-                                    mutableStateOf<androidx.compose.ui.unit.Dp?>(null)
-                                }
-                                SideEffect {
-                                    if (!scrolledAway) {
-                                        val prev = expandedHeight
-                                        if (prev == null || maxHeight < prev) expandedHeight = maxHeight
-                                    }
-                                }
-                                val shelfHeight = expandedHeight ?: maxHeight
+                                // 头部悬浮在网格上；封面按“屏幕高度 - 展开的头部”计算，保证首屏两行。
+                                // 头部收起时网格约束不变，因此不会产生跳动。
+                                val shelfHeight = maxHeight - headerDp
+                                val fillerCount = (5 - visibleGroups.size % 5) % 5
                                 if (portrait) {
                                     // 竖屏：一行 5 个，向下滚动显示更多。
                                     val cellWidth = maxWidth / 5
@@ -590,7 +613,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(0.dp)
+                                        contentPadding = PaddingValues(top = headerDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -609,11 +632,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                                 )
                                             }
                                         }
+                                        // 最后一行不足 5 个时，用同款木纹空格补齐，隔板连成整层。
+                                        items(fillerCount) { EmptyShelfCell(maxCover) }
                                     }
                                 } else {
                                     // 横屏：一行 5 个；按锁定的书架高度反推封面，一屏正好两行，封面尽量放大。
                                     val plankH = 52.dp
-                                    val topGap = 6.dp
+                                    val topGap = 12.dp
                                     val rowBudget = shelfHeight / 2
                                     var coverH = rowBudget - plankH - topGap
                                     var coverW = coverH * 0.72f
@@ -630,7 +655,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(0.dp)
+                                        contentPadding = PaddingValues(top = headerDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -649,6 +674,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                                 )
                                             }
                                         }
+                                        items(fillerCount) { EmptyShelfCell(maxCover) }
                                     }
                                 }
                             }
@@ -976,6 +1002,30 @@ private fun SettingsOption(label: String, selected: Boolean, onClick: () -> Unit
     }
 }
 
+/**
+ * 空格子：最后一行不满 5 个时补齐。只保留木纹背板和隔板，不显示封面与标题，
+ * 让整层木书架在左右和底部都连续铺满。
+ */
+@Composable
+internal fun EmptyShelfCell(maxCover: DpSize) {
+    val cardWood = painterResource(R.drawable.shelf_wood)
+    val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
+    val coverHeight = coverWidth / 0.72f
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind { with(cardWood) { draw(size) } }
+            .padding(top = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.width(coverWidth).height(coverHeight))
+        ShelfPlank(
+            Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+        ) {}
+    }
+}
 @Composable
 internal fun ComicCard(
     comic: Comic,
@@ -1011,7 +1061,7 @@ internal fun ComicCard(
             .clickable(onClick = onOpen)
             // 背板木纹画在卡片自身上，随网格一起滚动，而不是固定在屏幕上。
             .drawBehind { with(cardWood) { draw(size) } }
-            .padding(top = 6.dp),
+            .padding(top = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -1110,7 +1160,7 @@ private fun ComicGroupCard(
             .clickable(onClick = onOpen)
             // 背板木纹画在卡片自身上，随网格一起滚动，而不是固定在屏幕上。
             .drawBehind { with(cardWood) { draw(size) } }
-            .padding(top = 6.dp),
+            .padding(top = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
             Box(Modifier.width(coverWidth).height(coverHeight).shadow(7.dp, RectangleShape)) {

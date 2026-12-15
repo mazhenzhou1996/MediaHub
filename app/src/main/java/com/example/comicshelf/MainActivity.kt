@@ -48,9 +48,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 书架和详情页是白底，状态栏/导航栏同步为白色并使用深色图标。
-        window.statusBarColor = Color.White.toArgb()
-        window.navigationBarColor = Color.White.toArgb()
+        // 边到边绘制：漫画书架的木隔板可以一直铺到导航栏下方，不再出现白色系统条。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.Transparent.toArgb()
+        window.navigationBarColor = Color.Transparent.toArgb()
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true

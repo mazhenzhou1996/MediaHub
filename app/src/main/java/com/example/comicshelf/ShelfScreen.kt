@@ -5,15 +5,20 @@ import android.provider.DocumentsContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,7 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -43,10 +50,11 @@ private enum class ShelfSection(val title: String) {
     MUSIC("音乐")
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val prefs = remember {
         context.getSharedPreferences(PREFS_NAME, 0).also { migrateLegacyKeys(it) }
     }
@@ -59,8 +67,10 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     val tagsByComic = remember { mutableStateMapOf<String, List<String>>() }
     val authorByComic = remember { mutableStateMapOf<String, String>() }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    // 滚动位置提升到最外层：打开详情/阅读器时书架子树会被销毁，状态不能跟着丢。
+    val comicGridState = rememberLazyGridState()
+    var comicLandscapePage by remember { mutableStateOf(0) }
     // 用 URI 字符串保存导航状态：旋转屏幕或进程重建后能回到原来的详情/阅读页。
     var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
     var readerUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -157,13 +167,20 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                 }
             }
             comics = found
-            LibraryCache.saveComics(context, found)
+            withContext(Dispatchers.IO) { LibraryCache.saveComics(context, found) }
             tagsByComic.clear()
             authorByComic.clear()
-            found.forEach {
-                val id = canonicalComicId(it.uri)
-                tagsByComic[id] = readTags(prefs, it.uri)
-                val meta = runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull()
+            // 侧车元数据在 IO 线程批量读：每个文件都要遍历一次目录的 SAF 查询放在主线程，
+            // 书架一多就会卡住好几秒（点进去之后滑不动就是这个原因）。
+            val metas = withContext(Dispatchers.IO) {
+                found.map { comic ->
+                    runCatching { MetaStore.read(context, comic.uri, comic.fileName) }.getOrNull()
+                }
+            }
+            found.forEachIndexed { index, comic ->
+                val id = canonicalComicId(comic.uri)
+                tagsByComic[id] = readTags(prefs, comic.uri)
+                val meta = metas.getOrNull(index)
                 if (meta != null) {
                     if (meta.tags.isNotEmpty()) tagsByComic[id] = meta.tags
                     if (meta.author.isNotBlank()) authorByComic[id] = meta.author
@@ -204,7 +221,9 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
 
     // 合集内任意一部符合条件就显示整个合集。
     val visibleGroups = groups.filter { group ->
-        group.name.contains(needle, ignoreCase = true) || group.comics.any(::comicMatches)
+        // 注意：needle 为空时 contains("") 恒为真，会把标签筛选整个短路掉，必须先判空。
+        (needle.isNotEmpty() && group.name.contains(needle, ignoreCase = true)) ||
+            group.comics.any(::comicMatches)
     }
 
     val readerComic = comics.firstOrNull { it.uri.toString() == readerUri }
@@ -214,6 +233,14 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     }
 
     val detailComic = comics.firstOrNull { it.uri.toString() == detailUri }
+    // 详情页/合集页点标签：直接回到书架并按该标签筛选，同时滚回顶部。
+    val jumpToTag: (String) -> Unit = { tag ->
+        detailUri = null
+        collectionKey = null
+        query = ""
+        selectedTags = setOf(tag)
+        scope.launch { runCatching { comicGridState.scrollToItem(0) } }
+    }
     if (detailComic != null) {
         ComicDetailScreen(
             comic = detailComic,
@@ -223,7 +250,8 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
             onRead = { readerUri = detailUri },
             onAddTag = { updateTags(detailComic, tagsFor(detailComic) + it) },
             onRemoveTag = { updateTags(detailComic, tagsFor(detailComic) - it) },
-            onEditAuthor = { updateAuthor(detailComic, it) }
+            onEditAuthor = { updateAuthor(detailComic, it) },
+            onOpenTag = jumpToTag
         )
         return
     }
@@ -242,6 +270,8 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     Box(Modifier.fillMaxSize()) {
         ModalNavigationDrawer(
         drawerState = drawerState,
+        // 四边都不接受侧滑：边缘右划会误开主菜单，和阅读器的翻页/系统返回手势冲突。
+        gesturesEnabled = false,
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.width(280.dp), drawerShape = RectangleShape) {
                 Spacer(Modifier.height(20.dp))
@@ -357,20 +387,22 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                 } else {
                     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                         if (comics.isNotEmpty()) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            var tagsExpanded by rememberSaveable { mutableStateOf(false) }
+                            var queryInput by rememberSaveable { mutableStateOf(query) }
+                            Column {
+                                FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     FilterChip(
                                         selected = selectedTags.isEmpty(),
                                         onClick = { selectedTags = emptySet() },
                                         label = { Text(ALL_TAGS) }, shape = RectangleShape
                                     )
-                                    allTags.forEach { tag ->
+                                    // 默认只露前 3 个标签，其余收进「更多」里，避免标签多时占满整行。
+                                    val shownTags = if (tagsExpanded) allTags else allTags.take(3)
+                                    shownTags.forEach { tag ->
                                         val selected = tag in selectedTags
                                         FilterChip(
                                             selected = selected,
@@ -380,35 +412,58 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                             label = { Text(tag) }, shape = RectangleShape
                                         )
                                     }
-                                }
-                                IconButton(onClick = {
-                                    searchOpen = !searchOpen
-                                    if (!searchOpen) query = ""
-                                }) {
-                                    Icon(
-                                        Icons.Default.Search,
-                                        contentDescription = "搜索",
-                                        tint = if (searchOpen || query.isNotEmpty()) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
-                                }
-                            }
-                            if (searchOpen) {
-                                OutlinedTextField(
-                                    value = query,
-                                    onValueChange = { query = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    placeholder = { Text("搜索漫画或标签") },
-                                    trailingIcon = {
-                                        if (query.isNotEmpty()) {
-                                            TextButton(onClick = { query = "" }) { Text("清除") }
-                                        }
+                                    if (allTags.size > 3) {
+                                        AssistChip(
+                                            onClick = { tagsExpanded = !tagsExpanded },
+                                            label = {
+                                                Text(if (tagsExpanded) "收起" else "更多 ${allTags.size - 3}")
+                                            },
+                                            trailingIcon = {
+                                                Icon(
+                                                    if (tagsExpanded) Icons.Default.KeyboardArrowUp
+                                                    else Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = if (tagsExpanded) "收起标签" else "展开其余标签"
+                                                )
+                                            },
+                                            shape = RectangleShape
+                                        )
                                     }
-                                )
+                                }
+                                if (tagsExpanded) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = queryInput,
+                                            onValueChange = { queryInput = it },
+                                            modifier = Modifier.weight(1f),
+                                            singleLine = true,
+                                            placeholder = { Text("搜索书名或标签") },
+                                            trailingIcon = {
+                                                if (queryInput.isNotEmpty()) {
+                                                    TextButton(onClick = {
+                                                        queryInput = ""
+                                                        query = ""
+                                                    }) { Text("清除") }
+                                                }
+                                            },
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                            keyboardActions = KeyboardActions(onSearch = {
+                                                query = queryInput.trim()
+                                                keyboard?.hide()
+                                            })
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Button(
+                                            onClick = {
+                                                query = queryInput.trim()
+                                                keyboard?.hide()
+                                            },
+                                            shape = RectangleShape
+                                        ) { Text("搜索") }
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(8.dp))
                         }
@@ -441,6 +496,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     val cellWidth = (maxWidth - gap * 3) / 4
                                     val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
                                     LazyVerticalGrid(
+                                        state = comicGridState,
                                         columns = GridCells.Fixed(4),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(gap),
@@ -471,6 +527,8 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         items = visibleGroups,
                                         columns = 6,
                                         rowsPerPage = 2,
+                                        initialPage = comicLandscapePage,
+                                        onPageChange = { comicLandscapePage = it },
                                         modifier = Modifier.fillMaxSize()
                                     ) { group, maxCover ->
                                         if (group.isCollection) {
@@ -680,24 +738,30 @@ private fun VideoSettings(prefs: android.content.SharedPreferences) {
 
 @Composable
 private fun NovelSettings(prefs: android.content.SharedPreferences) {
-    var fontSize by remember { mutableStateOf(prefs.getFloat("novel_font_size", 18f)) }
+    // 默认 22sp（用 _v2 键，避免旧设备里存着的 18sp 把新默认值顶掉）。
+    var fontSize by remember {
+        mutableStateOf(
+            if (prefs.contains("novel_font_size_v2")) prefs.getFloat("novel_font_size_v2", 22f)
+            else prefs.getFloat("novel_font_size", 22f)
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("小说阅读页", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(4.dp))
 
         Text("字号", style = MaterialTheme.typography.titleSmall)
-        SettingsOption("小", fontSize <= 16f) {
-            fontSize = 16f
-            prefs.edit().putFloat("novel_font_size", 16f).apply()
-        }
-        SettingsOption("标准", fontSize > 16f && fontSize < 20f) {
+        SettingsOption("小", fontSize <= 17f) {
             fontSize = 18f
-            prefs.edit().putFloat("novel_font_size", 18f).apply()
+            prefs.edit().putFloat("novel_font_size_v2", 18f).apply()
         }
-        SettingsOption("大", fontSize >= 20f) {
+        SettingsOption("标准（默认）", fontSize > 17f && fontSize < 21f) {
             fontSize = 22f
-            prefs.edit().putFloat("novel_font_size", 22f).apply()
+            prefs.edit().putFloat("novel_font_size_v2", 22f).apply()
+        }
+        SettingsOption("大", fontSize >= 21f) {
+            fontSize = 26f
+            prefs.edit().putFloat("novel_font_size_v2", 26f).apply()
         }
 
         Spacer(Modifier.height(12.dp))

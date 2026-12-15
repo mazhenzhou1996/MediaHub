@@ -16,15 +16,18 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +38,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.security.MessageDigest
@@ -318,6 +323,20 @@ internal fun NextTrackIcon(tint: Color, modifier: Modifier = Modifier) {
     }
 }
 
+/** 手势导航（左右边缘返回手势）下，可交互控件需要让出的左右边距。 */
+@Composable
+internal fun gestureEdgeInset(): Dp {
+    val context = LocalContext.current
+    val gestureNavigation = remember {
+        runCatching {
+            android.provider.Settings.Secure.getInt(
+                context.contentResolver, "navigation_mode", 0
+            ) == 2
+        }.getOrDefault(false)
+    }
+    return if (gestureNavigation) 40.dp else 8.dp
+}
+
 /** 细进度条：2dp 轨道 + 居中的圆形滑块。 */
 @Composable
 internal fun ThinSlider(
@@ -327,14 +346,20 @@ internal fun ThinSlider(
     onValueChangeFinished: () -> Unit,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
-    thumbSize: androidx.compose.ui.unit.Dp = 12.dp
+    thumbSize: Dp = 20.dp,
+    horizontalInset: Dp = 0.dp
 ) {
     val accent = color
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     val curStart by rememberUpdatedState(valueRange.start)
     val curSpan by rememberUpdatedState(span)
 
-    BoxWithConstraints(modifier.fillMaxWidth().height(24.dp)) {
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .height(thumbSize + 12.dp)
+            .padding(horizontal = horizontalInset)
+    ) {
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
         val thumbCenter = maxWidth * fraction
@@ -377,10 +402,14 @@ internal fun ThinSlider(
         Box(
             Modifier
                 .align(Alignment.CenterStart)
-                .offset(x = (thumbCenter - thumbSize / 2).coerceAtLeast(0.dp))
+                .offset(
+                    x = (thumbCenter - thumbSize / 2)
+                        .coerceIn(0.dp, (maxWidth - thumbSize).coerceAtLeast(0.dp))
+                )
                 .size(thumbSize)
                 .clip(CircleShape)
                 .background(accent)
+                .border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape)
         )
     }
 }

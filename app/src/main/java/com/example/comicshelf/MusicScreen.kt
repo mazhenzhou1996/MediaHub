@@ -74,16 +74,20 @@ internal fun MusicSection(
         try {
             val found = withContext(Dispatchers.IO) { scanMediaFiles(context, uri, AUDIO_EXTENSIONS) }
             tracks = found
-            LibraryCache.saveMedia(context, "music", found)
+            withContext(Dispatchers.IO) { LibraryCache.saveMedia(context, "music", found) }
             playback.updateQueue(found)
             tagsByItem.clear()
             authorByItem.clear()
-            found.forEach {
-                tagsByItem[it.key] = readTags(prefs, it.uri)
-                val meta = runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull()
+            // 侧车元数据逐个都要遍历一次目录，放在主线程会让书架首屏卡住。
+            val metas = withContext(Dispatchers.IO) {
+                found.map { runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull() }
+            }
+            found.forEachIndexed { index, media ->
+                tagsByItem[media.key] = readTags(prefs, media.uri)
+                val meta = metas.getOrNull(index)
                 if (meta != null) {
-                    if (meta.tags.isNotEmpty()) tagsByItem[it.key] = meta.tags
-                    if (meta.author.isNotBlank()) authorByItem[it.key] = meta.author
+                    if (meta.tags.isNotEmpty()) tagsByItem[media.key] = meta.tags
+                    if (meta.author.isNotBlank()) authorByItem[media.key] = meta.author
                 }
             }
             if (found.isEmpty()) message = "这个文件夹第一层没有音频文件。"

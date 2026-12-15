@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.*
@@ -34,8 +35,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -261,7 +264,10 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 ) {
                     TopAppBar(
                         title = {
-                            Text(comic.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // 长按可选中、复制文件名（用系统/输入法的选择菜单）。
+                            SelectionContainer {
+                                Text(comic.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         },
                         navigationIcon = {
                             TextButton(
@@ -309,10 +315,10 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 if (showSettings) {
                     AlertDialog(
                         onDismissRequest = { showSettings = false },
-                        title = { Text("阅读设置") },
+                        title = { Text("阅读设置", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("屏幕方向", style = MaterialTheme.typography.titleSmall)
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text("屏幕方向", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 OrientationOption("竖屏", orientationMode == "portrait") {
                                     orientationMode = "portrait"
                                     prefs.edit().putString(orientationPrefKey, "portrait").apply()
@@ -322,8 +328,8 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                     prefs.edit().putString(orientationPrefKey, "landscape").apply()
                                 }
 
-                                Spacer(Modifier.height(4.dp))
-                                Text("缩放方式", style = MaterialTheme.typography.titleSmall)
+                                Spacer(Modifier.height(6.dp))
+                                Text("缩放方式", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 OrientationOption("符合屏幕", scaleMode == "fit") {
                                     scaleMode = "fit"
                                     prefs.edit().putString(scalePrefKey, "fit").apply()
@@ -337,7 +343,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                     prefs.edit().putString(scalePrefKey, "height").apply()
                                 }
 
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(6.dp))
                                 OutlinedButton(
                                     onClick = {
                                         val page = pages.getOrNull(pagerState.currentPage)
@@ -346,14 +352,16 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                         showSettings = false
                                     },
                                     shape = RectangleShape,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
                                 ) {
-                                    Text("设置当前页面为封面")
+                                    Text("设置当前页面为封面", fontSize = 15.sp)
                                 }
                             }
                         },
                         confirmButton = {
-                            TextButton(onClick = { showSettings = false }) { Text("完成") }
+                            TextButton(onClick = { showSettings = false }) {
+                                Text("完成", fontSize = 16.sp)
+                            }
                         }
                     )
                 }
@@ -407,12 +415,13 @@ private fun BottomPageBar(
             .background(Color.Black.copy(alpha = 0.82f))
             .navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+        verticalArrangement = Arrangement.spacedBy(28.dp)
     ) {
         Text(
             "第 ${targetPage + 1} / ${pages.size} 页",
             color = Color.White,
-            style = MaterialTheme.typography.bodyMedium
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium
         )
 
         // 缩略图在滑条上方：固定高度，宽度按页面比例自适应（横屏漫画会更宽）。
@@ -455,7 +464,9 @@ private fun BottomPageBar(
                 },
                 modifier = Modifier.fillMaxWidth(),
                 color = Color.White,
-                thumbSize = 20.dp
+                thumbSize = 24.dp,
+                // 贴边滑动会撞上系统返回手势，左右各让出一点。
+                horizontalInset = gestureEdgeInset()
             )
         }
     }
@@ -606,11 +617,11 @@ private fun OrientationOption(label: String, selected: Boolean, onClick: () -> U
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RadioButton(selected = selected, onClick = onClick)
-        Spacer(Modifier.width(8.dp))
-        Text(label)
+        Spacer(Modifier.width(10.dp))
+        Text(label, fontSize = 16.sp)
     }
 }

@@ -21,3 +21,6 @@ Thumbs.db
 # 本地测试产物
 shots/
 emu-log.txt
+shots2/
+emu-win.log
+*.zip

@@ -221,8 +221,14 @@ internal fun MediaShelfScreen(
                 } else {
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                         val portrait = maxWidth < maxHeight
-                        val columns = if (portrait) 4 else if (kind == MediaKind.VIDEO) 4 else 6
-                        val gap = 16.dp
+                        // 竖屏视频一行 2 个，封面看得清；其余竖屏一行 4 个、横屏一行 6 个。
+                        val columns = when {
+                            portrait && kind == MediaKind.VIDEO -> 2
+                            portrait -> 4
+                            kind == MediaKind.VIDEO -> 4
+                            else -> 6
+                        }
+                        val gap = if (portrait && kind == MediaKind.VIDEO) 12.dp else 16.dp
                         val cellWidth = (maxWidth - gap * (columns - 1)) / columns
                         val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
                         if (kind == MediaKind.VIDEO) {
@@ -275,11 +281,22 @@ internal fun <T> PagedShelfGrid(
     columns: Int,
     rowsPerPage: Int,
     modifier: Modifier = Modifier,
+    initialPage: Int = 0,
+    onPageChange: ((Int) -> Unit)? = null,
     card: @Composable (T, DpSize) -> Unit
 ) {
     val pageSize = columns * rowsPerPage
-    val pages = remember(items) { items.chunked(pageSize).ifEmpty { listOf(emptyList()) } }
-    val pagerState = rememberPagerState { pages.size }
+    // 页码由外部保存：从详情/阅读器返回时书架子树会重建，页码不能丢。
+    val pages = remember(items) {
+        items.chunked(pageSize).ifEmpty { listOf(emptyList()) }
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    ) { pages.size }
+
+    LaunchedEffect(pagerState.currentPage) {
+        onPageChange?.invoke(pagerState.currentPage)
+    }
 
     Column(modifier) {
         HorizontalPager(

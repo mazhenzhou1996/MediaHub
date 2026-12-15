@@ -1,7 +1,10 @@
 package com.example.comicshelf
 
 import android.graphics.SurfaceTexture
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.widget.Toast
+import androidx.compose.foundation.text.selection.SelectionContainer
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
@@ -104,15 +107,19 @@ internal fun VideoSection(
                 }
             }
             videos = found
-            LibraryCache.saveMedia(context, "videos", found)
+            withContext(Dispatchers.IO) { LibraryCache.saveMedia(context, "videos", found) }
             tagsByItem.clear()
             authorByItem.clear()
-            found.forEach {
-                tagsByItem[it.key] = readTags(prefs, it.uri)
-                val meta = runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull()
+            // 侧车元数据逐个都要遍历一次目录，放在主线程会让书架首屏卡住。
+            val metas = withContext(Dispatchers.IO) {
+                found.map { runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull() }
+            }
+            found.forEachIndexed { index, media ->
+                tagsByItem[media.key] = readTags(prefs, media.uri)
+                val meta = metas.getOrNull(index)
                 if (meta != null) {
-                    if (meta.tags.isNotEmpty()) tagsByItem[it.key] = meta.tags
-                    if (meta.author.isNotBlank()) authorByItem[it.key] = meta.author
+                    if (meta.tags.isNotEmpty()) tagsByItem[media.key] = meta.tags
+                    if (meta.author.isNotBlank()) authorByItem[media.key] = meta.author
                 }
             }
             if (found.isEmpty()) message = "这个文件夹第一层没有视频文件。"
@@ -490,6 +497,24 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                 Row {
                     Button(onClick = { attempt++ }, shape = RectangleShape) { Text("重试") }
                     Spacer(Modifier.width(12.dp))
+                    // 系统解码器不支持 AVI/WMV 等容器时，交给能软解的应用（如夸克）播放。
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(item.uri, "video/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching { context.startActivity(intent) }.onFailure {
+                                Toast.makeText(
+                                    context,
+                                    "没有能打开这个格式的应用",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        shape = RectangleShape
+                    ) { Text("用其他应用打开") }
+                    Spacer(Modifier.width(12.dp))
                     OutlinedButton(onClick = onBack, shape = RectangleShape) { Text("返回") }
                 }
             }
@@ -515,14 +540,16 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = Color.White)
                     }
-                    Text(
-                        item.name,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f)
-                    )
+                    // 长按可选中、复制文件名。
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        Text(
+                            item.name,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
                     IconButton(onClick = { showDrawer = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "设置", tint = Color.White)
                     }

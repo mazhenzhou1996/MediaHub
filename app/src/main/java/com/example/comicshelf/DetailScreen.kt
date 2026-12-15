@@ -38,7 +38,8 @@ internal fun ComicDetailScreen(
     onRead: () -> Unit,
     onAddTag: (String) -> Unit,
     onRemoveTag: (String) -> Unit,
-    onEditAuthor: (String) -> Unit = {}
+    onEditAuthor: (String) -> Unit = {},
+    onOpenTag: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -203,9 +204,11 @@ internal fun ComicDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             tags.forEach { tag ->
+                                // 点标签 = 回书架并按这个标签筛选。
                                 Surface(
                                     shape = RectangleShape,
-                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    onClick = { onOpenTag(tag) }
                                 ) {
                                     Text(
                                         tag,

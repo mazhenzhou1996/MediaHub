@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Menu
@@ -107,17 +108,21 @@ internal fun NovelSection(
         try {
             val found = withContext(Dispatchers.IO) { scanMediaFiles(context, uri, NOVEL_EXTENSIONS) }
             novels = found
-            LibraryCache.saveMedia(context, "novels", found)
+            withContext(Dispatchers.IO) { LibraryCache.saveMedia(context, "novels", found) }
             tagsByItem.clear()
             authorByItem.clear()
             viewsByItem.clear()
-            found.forEach {
-                tagsByItem[it.key] = readTags(prefs, it.uri)
-                viewsByItem[it.key] = prefs.getInt("nviews_${it.key}", 0)
-                val meta = runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull()
+            // 侧车元数据逐个都要遍历一次目录，放在主线程会让书架首屏卡住。
+            val metas = withContext(Dispatchers.IO) {
+                found.map { runCatching { MetaStore.read(context, it.uri, it.fileName) }.getOrNull() }
+            }
+            found.forEachIndexed { index, media ->
+                tagsByItem[media.key] = readTags(prefs, media.uri)
+                viewsByItem[media.key] = prefs.getInt("nviews_${media.key}", 0)
+                val meta = metas.getOrNull(index)
                 if (meta != null) {
-                    if (meta.tags.isNotEmpty()) tagsByItem[it.key] = meta.tags
-                    if (meta.author.isNotBlank()) authorByItem[it.key] = meta.author
+                    if (meta.tags.isNotEmpty()) tagsByItem[media.key] = meta.tags
+                    if (meta.author.isNotBlank()) authorByItem[media.key] = meta.author
                 }
             }
             if (found.isEmpty()) message = "这个文件夹第一层没有 TXT 小说。"
@@ -188,11 +193,22 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
     var failure by remember(item.key) { mutableStateOf<String?>(null) }
     var attempt by remember(item.key) { mutableIntStateOf(0) }
     var loaded by remember(item.key) { mutableStateOf(false) }
+    // 默认 22sp / 1.8 倍行距。用 _v2 键：老设备里存着 18sp，只改默认值不会生效。
     var fontSize by remember(item.key) {
-        mutableFloatStateOf(prefs.getFloat("novel_font_size", 18f).coerceIn(14f, 30f))
+        val stored = if (prefs.contains("novel_font_size_v2")) {
+            prefs.getFloat("novel_font_size_v2", 22f)
+        } else {
+            prefs.getFloat("novel_font_size", 22f)
+        }
+        mutableFloatStateOf(stored.coerceIn(14f, 30f))
     }
     var lineSpacing by remember(item.key) {
-        mutableFloatStateOf(prefs.getFloat("novel_line_spacing", 1.7f).coerceIn(1.2f, 2.6f))
+        val stored = if (prefs.contains("novel_line_spacing_v2")) {
+            prefs.getFloat("novel_line_spacing_v2", 1.8f)
+        } else {
+            prefs.getFloat("novel_line_spacing", 1.8f)
+        }
+        mutableFloatStateOf(stored.coerceIn(1.2f, 2.6f))
     }
     var showControls by remember(item.key) { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
@@ -259,6 +275,17 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
     }
     val chapterLines = remember(chapters) { chapters.map { it.first }.toSet() }
 
+    // 搜索结果前面标出「在第几章」：有章节标题就用标题，纯文本文档没有章节则按 40 行一页折算。
+    fun chapterIndexAt(line: Int): Int = chapters.indexOfLast { it.first <= line }
+
+    fun chapterLabelAt(line: Int): String {
+        if (chapters.isEmpty()) return "第 ${line / 40 + 1} 页"
+        val index = chapterIndexAt(line)
+        if (index < 0) return "开头"
+        val title = chapters[index].second.trim()
+        return if (title.isEmpty()) "第 ${index + 1} 章" else "第 ${index + 1} 章 · ${title.take(16)}"
+    }
+
     LaunchedEffect(lines.size) {
         if (lines.isNotEmpty()) {
             listState.scrollToItem(prefs.getInt(progressKey, 0).coerceIn(0, lines.lastIndex))
@@ -316,14 +343,16 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
                 IconButton(onClick = onBack) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "返回")
                 }
-                Text(
-                    item.name,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium
-                )
+                // 长按可选中、复制文件名。
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        item.name,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
 
             Column(
@@ -347,12 +376,14 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
                             scope.launch { listState.scrollToItem(target) }
                             dragging = false
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        horizontalInset = gestureEdgeInset()
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(16.dp))
                     Text(
                         "$percent%",
-                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -555,8 +586,9 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
                             )
                         } else {
                             Text(
-                                "找到 ${searchResults.size} 处",
-                                style = MaterialTheme.typography.bodySmall
+                                "共 ${searchResults.size} 处，分布在第 ${chapterIndexAt(searchResults.first().first) + 1}–${chapterIndexAt(searchResults.last().first) + 1} 章",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             LazyColumn(Modifier.heightIn(max = 280.dp)) {
                                 itemsIndexed(searchResults) { _, result ->
@@ -567,12 +599,21 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            highlightSnippet(result.second, query.trim()),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
+                                        Column(Modifier.fillMaxWidth()) {
+                                            Text(
+                                                chapterLabelAt(result.first),
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                highlightSnippet(result.second, query.trim()),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -589,48 +630,56 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
     if (showSettings) {
         AlertDialog(
             onDismissRequest = { showSettings = false },
-            title = { Text("阅读设置") },
+            title = { Text("阅读设置", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
-                    Text("字号", style = MaterialTheme.typography.titleSmall)
+                    Text("字号", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
                             val value = (fontSize - 1f).coerceAtLeast(14f)
                             fontSize = value
-                            prefs.edit().putFloat("novel_font_size", value).apply()
-                        }) { Text("A-") }
-                        Text("${fontSize.toInt()} sp", style = MaterialTheme.typography.bodyMedium)
+                            prefs.edit().putFloat("novel_font_size_v2", value).apply()
+                        }) { Text("A-", fontSize = 18.sp) }
+                        Text(
+                            "${fontSize.toInt()} sp",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                         TextButton(onClick = {
                             val value = (fontSize + 1f).coerceAtMost(30f)
                             fontSize = value
-                            prefs.edit().putFloat("novel_font_size", value).apply()
-                        }) { Text("A+") }
+                            prefs.edit().putFloat("novel_font_size_v2", value).apply()
+                        }) { Text("A+", fontSize = 18.sp) }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text("行间距", style = MaterialTheme.typography.titleSmall)
+                    Text("行间距", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
                             val value = (lineSpacing - 0.1f).coerceAtLeast(1.2f)
                             lineSpacing = value
-                            prefs.edit().putFloat("novel_line_spacing", value).apply()
-                        }) { Text("-") }
-                        Text("%.1f 倍".format(lineSpacing), style = MaterialTheme.typography.bodyMedium)
+                            prefs.edit().putFloat("novel_line_spacing_v2", value).apply()
+                        }) { Text("-", fontSize = 18.sp) }
+                        Text(
+                            "%.1f 倍".format(lineSpacing),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                         TextButton(onClick = {
                             val value = (lineSpacing + 0.1f).coerceAtMost(2.6f)
                             lineSpacing = value
-                            prefs.edit().putFloat("novel_line_spacing", value).apply()
-                        }) { Text("+") }
+                            prefs.edit().putFloat("novel_line_spacing_v2", value).apply()
+                        }) { Text("+", fontSize = 18.sp) }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "翻页方式：上下滑动",
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showSettings = false }) { Text("完成") }
+                TextButton(onClick = { showSettings = false }) { Text("完成", fontSize = 16.sp) }
             }
         )
     }

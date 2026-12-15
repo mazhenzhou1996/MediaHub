@@ -10,8 +10,8 @@ android {
         applicationId = "com.example.comicshelf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // 应用名带上版本号，方便区分安装包
         resValue("string", "app_name", "MediCore $versionName")
     }

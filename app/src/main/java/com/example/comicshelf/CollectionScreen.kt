@@ -52,13 +52,14 @@ internal fun ComicCollectionScreen(
             val portrait = maxWidth < maxHeight
             val columns = 4
             val gap = 16.dp
-            val cellWidth = (maxWidth - gap * (columns - 1)) / columns
-            val maxCover = DpSize(cellWidth, cellWidth / 0.72f)
+            val cellWidth = maxWidth / columns
+            val cover = cellWidth - 20.dp
+            val maxCover = DpSize(cover, cover / 0.72f)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(gap),
-                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
                 contentPadding = PaddingValues(bottom = 28.dp)
             ) {
                 items(group.comics, key = { it.uri.toString() }) { comic ->

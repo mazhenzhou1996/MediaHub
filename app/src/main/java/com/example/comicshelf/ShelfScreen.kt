@@ -14,6 +14,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -548,16 +552,16 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                 val portrait = maxWidth < maxHeight
                                 if (portrait) {
                                     // 竖屏：一行 4 个，向下滚动显示更多。
-                                    val gap = 22.dp
-                                    val cellWidth = (maxWidth - gap * 3) / 4
-                                    val cover = cellWidth - 18.dp
+                                    // 间距由卡片自身的内边距承担，格子之间不留缝，隔板才能连成整层。
+                                    val cellWidth = maxWidth / 4
+                                    val cover = cellWidth - 20.dp
                                     val maxCover = DpSize(cover, cover / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicGridState,
                                         columns = GridCells.Fixed(4),
                                         modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(gap),
-                                        horizontalArrangement = Arrangement.spacedBy(gap),
+                                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                                         contentPadding = PaddingValues(bottom = 28.dp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
@@ -580,16 +584,16 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     }
                                 } else {
                                     // 横屏：一行 4 个，和竖屏一样上下滑动，不再左右翻页。
-                                    val gap = 22.dp
-                                    val cellWidth = (maxWidth - gap * 3) / 4
-                                    val cover = cellWidth - 18.dp
+                                    // 间距由卡片自身的内边距承担，格子之间不留缝，隔板才能连成整层。
+                                    val cellWidth = maxWidth / 4
+                                    val cover = cellWidth - 20.dp
                                     val maxCover = DpSize(cover, cover / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
                                         columns = GridCells.Fixed(4),
                                         modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.spacedBy(gap),
-                                        horizontalArrangement = Arrangement.spacedBy(gap),
+                                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                                         contentPadding = PaddingValues(bottom = 28.dp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
@@ -964,7 +968,13 @@ internal fun ComicCard(
     val coverHeight = coverWidth / 0.72f
 
     Column(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            // 每张卡自带一条木隔板，铺满卡片宽度，相邻卡片拼成整层书架；
+            // 隔板画在卡片里，所以会跟着漫画一起滚动。
+            .drawBehind { drawShelfPlank() }
+            .padding(top = 20.dp, bottom = 15.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -1006,21 +1016,18 @@ internal fun ComicCard(
             }
         }
         Spacer(Modifier.height(9.dp))
-        Box(
-            // 名字条：蓝色底、白字，像书脊标签；名字下面是原木色的书架背景。
-            Modifier
-                .width(coverWidth)
-                .background(ShelfBarBlue)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        // 名称固定两行高度，保证每行卡片等高，木隔板才能连成一条直线。
+        Box(Modifier.width(coverWidth).height(46.dp), contentAlignment = Alignment.Center) {
             Text(
                 comic.name,
-                // 漫画名一般较长，卡片上给两行。
+                // 漫画名一般较长，卡片上给两行；白字直接压在木纹上。
+                modifier = Modifier.fillMaxWidth(),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    shadow = Shadow(Color(0x99000000), blurRadius = 6f)
+                ),
                 fontWeight = FontWeight.Medium,
                 color = Color.White
             )
@@ -1058,7 +1065,13 @@ private fun ComicGroupCard(
     val mainWidth = coverWidth - peek * backCount
 
     Column(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            // 每张卡自带一条木隔板，铺满卡片宽度，相邻卡片拼成整层书架；
+            // 隔板画在卡片里，所以会跟着漫画一起滚动。
+            .drawBehind { drawShelfPlank() }
+            .padding(top = 20.dp, bottom = 15.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
             Box(Modifier.width(coverWidth).height(coverHeight).shadow(7.dp, RectangleShape)) {
@@ -1119,25 +1132,51 @@ private fun ComicGroupCard(
             }
 
         Spacer(Modifier.height(9.dp))
-        Box(
-            // 合集名字条：同样蓝色底、白字。
-            Modifier
-                .width(coverWidth)
-                .background(ShelfBarBlue)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(Modifier.width(coverWidth).height(46.dp), contentAlignment = Alignment.Center) {
             Text(
                 group.name,
+                modifier = Modifier.fillMaxWidth(),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    shadow = Shadow(Color(0x99000000), blurRadius = 6f)
+                ),
                 fontWeight = FontWeight.Medium,
                 color = Color.White
             )
         }
     }
+}
+
+/**
+ * 在卡片底部画一条木隔板：亮面 + 主体 + 底部阴影，模拟书架层板。
+ * 画在每张卡片里，宽度铺满卡片，相邻卡片拼起来就是一整层。
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawShelfPlank() {
+    val plankH = 16.dp.toPx()
+    val top = size.height - plankH
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(Color(0xFFF0DCBB), Color(0xFFD8B183), Color(0xFFA97B4A)),
+            startY = top,
+            endY = size.height
+        ),
+        topLeft = Offset(0f, top),
+        size = Size(size.width, plankH)
+    )
+    // 板子下沿的暗线，强调厚度
+    drawRect(
+        color = Color(0x66000000),
+        topLeft = Offset(0f, size.height - 2.dp.toPx()),
+        size = Size(size.width, 2.dp.toPx())
+    )
+    // 板上沿的高光
+    drawRect(
+        color = Color(0x88FFFFFF),
+        topLeft = Offset(0f, top),
+        size = Size(size.width, 1.5.dp.toPx())
+    )
 }
 
 /** 主菜单浮层里的一行。 */

@@ -2,6 +2,8 @@ package com.example.comicshelf
 
 import androidx.activity.compose.BackHandler
 import android.widget.Toast
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -45,6 +47,16 @@ internal fun ComicDetailScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    // 复制后给个反馈：系统选择菜单的"复制"没有回调，改为监听剪贴板变化。
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+        }
+        manager.addPrimaryClipChangedListener(listener)
+        onDispose { manager.removePrimaryClipChangedListener(listener) }
+    }
     val cover = remember(comic.key) { coverFile(context, comic) }
     var coverReady by remember(comic.key) { mutableStateOf(cover.isFile) }
     var pageCount by remember(comic.key) { mutableStateOf(cachedPageCount(context, comic)) }
@@ -114,12 +126,32 @@ internal fun ComicDetailScreen(
             )
         }
     ) { padding ->
+        // 点空白处取消文字选中：改这个 key 会重建 SelectionContainer，选中状态随之清掉。
+        var clearSelectionKey by remember { mutableIntStateOf(0) }
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var consumed = false
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (change.isConsumed) consumed = true
+                            if ((change.position - down.position).getDistance() > 24f) moved = true
+                            if (!change.pressed) {
+                                // 没点到按钮、也没在拖动 → 当作"点空白"，取消选中
+                                if (!consumed && !moved) clearSelectionKey++
+                                break
+                            }
+                        }
+                    }
+                }
         ) {
             val wide = maxWidth >= 600.dp
 
@@ -151,15 +183,17 @@ internal fun ComicDetailScreen(
             val infoBlock: @Composable () -> Unit = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
-                        // 长按可选中其中一部分复制（不再放"复制"整名按钮）。
-                        SelectionContainer(Modifier.fillMaxWidth()) {
-                            Text(
-                                comic.name,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        // 长按可选中其中一部分复制（不再放"复制"整名按钮）；点别处取消选中。
+                        key(clearSelectionKey) {
+                            SelectionContainer(Modifier.fillMaxWidth()) {
+                                Text(
+                                    comic.name,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -2,6 +2,8 @@ package com.example.comicshelf
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -448,6 +450,16 @@ internal fun MediaDetailScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    // 复制后给个反馈：系统选择菜单的"复制"没有回调，改为监听剪贴板变化。
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+        }
+        manager.addPrimaryClipChangedListener(listener)
+        onDispose { manager.removePrimaryClipChangedListener(listener) }
+    }
     val cover = remember(item.key, kind) {
         if (kind == MediaKind.VIDEO) videoCoverFile(context, item) else null
     }
@@ -522,11 +534,30 @@ internal fun MediaDetailScreen(
             )
         }
     ) { padding ->
+        // 点空白处取消文字选中：改这个 key 会重建 SelectionContainer，选中状态随之清掉。
+        var clearSelectionKey by remember { mutableIntStateOf(0) }
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .padding(20.dp)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var consumed = false
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (change.isConsumed) consumed = true
+                            if ((change.position - down.position).getDistance() > 24f) moved = true
+                            if (!change.pressed) {
+                                if (!consumed && !moved) clearSelectionKey++
+                                break
+                            }
+                        }
+                    }
+                }
         ) {
             val wide = maxWidth >= 600.dp
             val detailAspect = if (kind == MediaKind.VIDEO) (coverAspect ?: 16f / 10f) else 0.72f
@@ -578,8 +609,8 @@ internal fun MediaDetailScreen(
 
             val infoBlock: @Composable () -> Unit = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // 长按可选中其中一部分复制（不再放"复制"整名按钮）。
-                    SelectionContainer(Modifier.fillMaxWidth()) {
+                    // 长按可选中其中一部分复制（不再放"复制"整名按钮）；点别处取消选中。
+                    key(clearSelectionKey) { SelectionContainer(Modifier.fillMaxWidth()) {
                         Text(
                             item.name,
                             style = MaterialTheme.typography.headlineSmall,
@@ -587,6 +618,7 @@ internal fun MediaDetailScreen(
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(

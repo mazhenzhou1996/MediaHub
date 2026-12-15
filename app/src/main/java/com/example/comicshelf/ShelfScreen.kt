@@ -46,6 +46,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 
+// 漫画书架配色：顶栏蓝色、标签带白色、网格原木木质色。
+private val ShelfBarBlue = Color(0xFF2F6BD8)
+private val ShelfWood = Color(0xFFDDBE8E)
+
 private enum class ShelfSection(val title: String) {
     COMIC("漫画"),
     VIDEO("视频"),
@@ -358,6 +362,12 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                 topBar = {
                     TopAppBar(
                         title = { Text("漫画（${visibleGroups.size}）", fontWeight = FontWeight.Bold) },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = ShelfBarBlue,
+                            titleContentColor = Color.White,
+                            navigationIconContentColor = Color.White,
+                            actionIconContentColor = Color.White
+                        ),
                         navigationIcon = {
                             IconButton(onClick = { menuOpen = true }) {
                                 Icon(Icons.Default.Menu, contentDescription = "主菜单")
@@ -375,13 +385,16 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     Icons.Default.Search,
                                     contentDescription = "搜索书名或标签",
                                     tint = if (comicSearchOpen || query.isNotEmpty()) {
-                                        MaterialTheme.colorScheme.primary
+                                        Color(0xFFFFE082)
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        Color.White
                                     }
                                 )
                             }
-                            TextButton(onClick = { scanToken++ }) { Text("重新扫描") }
+                            TextButton(
+                                onClick = { scanToken++ },
+                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                            ) { Text("重新扫描") }
                         }
                     )
                 }
@@ -398,11 +411,16 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                         }
                     }
                 } else {
-                    Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+                    Column(Modifier.fillMaxSize().background(ShelfWood).padding(padding)) {
                         if (comics.isNotEmpty()) {
                             var tagsExpanded by rememberSaveable { mutableStateOf(false) }
                             var queryInput by rememberSaveable { mutableStateOf(query) }
-                            Column {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.White)
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                            ) {
                                 FlowRow(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -501,7 +519,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                 Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         } else {
-                            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                            BoxWithConstraints(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(horizontal = 16.dp)
+                                    .padding(top = 8.dp)
+                            ) {
                                 val portrait = maxWidth < maxHeight
                                 if (portrait) {
                                     // 竖屏：一行 4 个，向下滚动显示更多。

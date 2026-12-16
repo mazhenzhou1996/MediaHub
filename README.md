@@ -12,9 +12,7 @@ MediaHub 是一个面向 Android 平板的本地媒体库应用，把漫画、�
 
 ## 安装
 
-<https://github.com/mazhenzhou1996/MediaHub/releases>
-
-每个版本单独建一个 Release，历史版本全部保留，不覆盖、不删除；安装包文件名不带 `debug` 后缀。
+下载地址<https://github.com/mazhenzhou1996/MediaHub/releases>
 
 ## 功能概览
 
@@ -121,7 +119,7 @@ MediaHub 主要针对平板横屏使用，整体采用：
    - 修复漫画全屏阅读时底部残留蓝色细线的问题。
    - 退出阅读或播放后恢复对应书架的系统栏样式。
 
-## 0.5.7 – 0.5.9 更新内容
+## 0.5.9 更新内容
 
 - 小说无图片封面时改为完整书名文字封面。
 - 小说详情页对齐漫画详情的蓝栏木纹风格。

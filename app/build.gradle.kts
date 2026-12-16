@@ -4,19 +4,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 // 版本号只在这里改，应用名后缀自动跟它一致
-val appVersionName = "0.6.0"
+val appVersionName = "0.7.7"
 
 android {
-    namespace = "com.example.comicshelf"
+    namespace = "com.example.mediahub"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.example.comicshelf"
+        applicationId = "com.example.mediahub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
+        versionCode = 48
         versionName = appVersionName
-        // 应用名：桌面图标下直接显示 Mediary（带版本号会被系统截断）
-        resValue("string", "app_name", "Mediary $appVersionName")
+        // 应用名：桌面图标下直接显示 MediaHub（带版本号会被系统截断）
+        resValue("string", "app_name", "MediaHub $appVersionName")
         // VLC 自带多套 ABI，只保留常见的三种，避免安装包过大。
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

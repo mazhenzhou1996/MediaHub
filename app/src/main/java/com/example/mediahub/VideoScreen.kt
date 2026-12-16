@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.content.Context
 import android.content.Intent
@@ -60,11 +60,15 @@ import kotlin.math.roundToInt
 internal fun VideoSection(
     folderUri: Uri?,
     onPickFolder: () -> Unit,
-    onMenu: () -> Unit
+    onMenu: () -> Unit,
+    kind: MediaKind = MediaKind.VIDEO,
+    cacheKey: String = "videos",
+    viewsPrefix: String = "vviews_",
+    emptyMessage: String = "这个文件夹第一层没有视频文件。"
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, 0) }
-    var videos by remember { mutableStateOf(LibraryCache.loadMedia(context, "videos")) }
+    var videos by remember { mutableStateOf(LibraryCache.loadMedia(context, cacheKey)) }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanToken by remember { mutableStateOf(0) }
@@ -74,6 +78,7 @@ internal fun VideoSection(
     val scope = rememberCoroutineScope()
     var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
     var playingUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var authorSearch by remember { mutableStateOf<String?>(null) }
 
     fun tagsFor(item: MediaItem): List<String> = tagsByItem[item.key].orEmpty()
 
@@ -84,7 +89,7 @@ internal fun VideoSection(
     fun bumpViews(item: MediaItem) {
         val value = viewsFor(item) + 1
         viewsByItem[item.key] = value
-        prefs.edit().putInt("vviews_${item.key}", value).apply()
+        prefs.edit().putInt("$viewsPrefix${item.key}", value).apply()
     }
 
     fun updateTags(item: MediaItem, tags: List<String>) {
@@ -113,16 +118,16 @@ internal fun VideoSection(
         val uri = folderUri ?: return@LaunchedEffect
         // 缓存优先：切回视频分区时直接用上次的列表，不再整目录重扫（这就是"切回来卡一下"）。
         if (scanToken == 0 && videos.isNotEmpty() &&
-            LibraryCache.folderOf(context, "videos") == uri.toString()
+            LibraryCache.folderOf(context, cacheKey) == uri.toString()
         ) {
             videos.forEach {
                 tagsByItem[it.key] = readTags(prefs, it.uri)
-                viewsByItem[it.key] = prefs.getInt("vviews_${it.key}", 0)
+                viewsByItem[it.key] = prefs.getInt("$viewsPrefix${it.key}", 0)
             }
             loading = false
             return@LaunchedEffect
         }
-        loading = videos.isEmpty()
+        loading = true
         message = null
         try {
             val found = withContext(Dispatchers.IO) {
@@ -132,8 +137,8 @@ internal fun VideoSection(
             }
             videos = found
             withContext(Dispatchers.IO) {
-                LibraryCache.saveMedia(context, "videos", found)
-                LibraryCache.saveFolder(context, "videos", uri)
+                LibraryCache.saveMedia(context, cacheKey, found)
+                LibraryCache.saveFolder(context, cacheKey, uri)
             }
             tagsByItem.clear()
             authorByItem.clear()
@@ -143,14 +148,14 @@ internal fun VideoSection(
             }
             found.forEachIndexed { index, media ->
                 tagsByItem[media.key] = readTags(prefs, media.uri)
-                viewsByItem[media.key] = prefs.getInt("vviews_${media.key}", 0)
+                viewsByItem[media.key] = prefs.getInt("$viewsPrefix${media.key}", 0)
                 val meta = metas.getOrNull(index)
                 if (meta != null) {
                     if (meta.tags.isNotEmpty()) tagsByItem[media.key] = meta.tags
                     if (meta.author.isNotBlank()) authorByItem[media.key] = meta.author
                 }
             }
-            if (found.isEmpty()) message = "这个文件夹第一层没有视频文件。"
+            if (found.isEmpty()) message = emptyMessage
         } catch (e: SecurityException) {
             videos = emptyList()
             tagsByItem.clear()
@@ -173,22 +178,27 @@ internal fun VideoSection(
     val detail = videos.firstOrNull { it.uri.toString() == detailUri }
     if (detail != null) {
         MediaDetailScreen(
-            kind = MediaKind.VIDEO,
+            kind = kind,
             item = detail,
             tags = tagsFor(detail),
             views = viewsFor(detail),
             author = authorFor(detail),
             onEditAuthor = { updateAuthor(detail, it) },
+            onOpenAuthor = { authorName ->
+                detailUri = null
+                authorSearch = authorName
+            },
             onBack = { detailUri = null },
             onStart = { playingUri = detail.uri.toString() },
             onAddTag = { updateTags(detail, tagsFor(detail) + it) },
-            onRemoveTag = { updateTags(detail, tagsFor(detail) - it) }
+            onRemoveTag = { updateTags(detail, tagsFor(detail) - it) },
+            onMenu = onMenu
         )
         return
     }
 
     MediaShelfScreen(
-        kind = MediaKind.VIDEO,
+        kind = kind,
         items = videos,
         loading = loading,
         message = message,
@@ -202,6 +212,9 @@ internal fun VideoSection(
             detailUri = it.uri.toString()
         },
         viewsFor = ::viewsFor,
+        authorFor = ::authorFor,
+        searchRequest = authorSearch,
+        onSearchRequestConsumed = { authorSearch = null },
         woodStyle = true
     )
 }
@@ -382,11 +395,6 @@ internal class VlcEngine(private val context: Context) {
 internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, 0) }
-    val progressKey = "vpos_${item.key}"
-    val rememberPosition = remember(item.key) { prefs.getBoolean("remember_position_video", true) }
-    val savedPosition = remember(item.key) {
-        if (rememberPosition) prefs.getLong(progressKey, 0L) else 0L
-    }
     val videoOrientation = remember(item.key) {
         prefs.getString("video_orientation", "system") ?: "system"
     }
@@ -412,11 +420,7 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     }
 
     fun persistProgress() {
-        if (!prepared || !rememberPosition) return
-        val pos = player.currentPosition.toInt()
-        val dur = player.duration.toInt()
-        val value = if (dur > 0 && pos >= dur - 3000) 0L else pos.toLong()
-        prefs.edit().putLong(progressKey, value).apply()
+        // “记录上次观看位置”入口已移除，不再持久化视频播放进度。
     }
 
     DisposableEffect(player) {
@@ -441,8 +445,7 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
     }
     DisposableEffect(Unit) {
         onDispose {
-            (context as? android.app.Activity)?.requestedOrientation =
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            applyOrientationMode(context, generalOrientationMode(prefs))
         }
     }
 
@@ -473,14 +476,9 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
         finished = false
         durationMs = 0
         positionMs = 0
-        val resume = if (attempt == 0) savedPosition else 0L
         player.onPrepared = {
             durationMs = player.duration.toInt()
             prepared = true
-            if (resume > 2000L && (durationMs <= 0 || resume < durationMs - 5000L)) {
-                player.seekTo(resume.toInt())
-                positionMs = resume.toInt()
-            }
             playing = true
             controlsVisible = true
         }
@@ -495,7 +493,6 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
             playing = false
             finished = true
             controlsVisible = true
-            prefs.edit().putLong(progressKey, 0L).apply()
         }
         player.onFailed = { text ->
             error = text

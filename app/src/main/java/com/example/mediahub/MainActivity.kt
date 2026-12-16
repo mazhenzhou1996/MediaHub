@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.content.Intent
 import android.net.Uri

@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.net.Uri
 import androidx.compose.foundation.layout.*
@@ -26,11 +26,15 @@ internal fun MusicSection(
     folderUri: Uri?,
     onPickFolder: () -> Unit,
     onMenu: () -> Unit,
-    playback: MusicPlayback
+    playback: MusicPlayback,
+    kind: MediaKind = MediaKind.MUSIC,
+    cacheKey: String = "music",
+    viewsPrefix: String = "mviews_",
+    emptyMessage: String = "这个文件夹第一层没有音频文件。"
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, 0) }
-    var tracks by remember { mutableStateOf(LibraryCache.loadMedia(context, "music")) }
+    var tracks by remember { mutableStateOf(LibraryCache.loadMedia(context, cacheKey)) }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanToken by remember { mutableStateOf(0) }
@@ -39,6 +43,7 @@ internal fun MusicSection(
     val viewsByItem = remember { mutableStateMapOf<String, Int>() }
     val scope = rememberCoroutineScope()
     var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var authorSearch by remember { mutableStateOf<String?>(null) }
     var sliding by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableFloatStateOf(0f) }
 
@@ -51,7 +56,7 @@ internal fun MusicSection(
     fun bumpViews(item: MediaItem) {
         val value = viewsFor(item) + 1
         viewsByItem[item.key] = value
-        prefs.edit().putInt("mviews_${item.key}", value).apply()
+        prefs.edit().putInt("$viewsPrefix${item.key}", value).apply()
     }
 
     fun updateTags(item: MediaItem, tags: List<String>) {
@@ -80,23 +85,23 @@ internal fun MusicSection(
         val uri = folderUri ?: return@LaunchedEffect
         // 缓存优先：切回音乐分区时直接用上次的列表，不再整目录重扫。
         if (scanToken == 0 && tracks.isNotEmpty() &&
-            LibraryCache.folderOf(context, "music") == uri.toString()
+            LibraryCache.folderOf(context, cacheKey) == uri.toString()
         ) {
             tracks.forEach {
                 tagsByItem[it.key] = readTags(prefs, it.uri)
-                viewsByItem[it.key] = prefs.getInt("mviews_${it.key}", 0)
+                viewsByItem[it.key] = prefs.getInt("$viewsPrefix${it.key}", 0)
             }
             loading = false
             return@LaunchedEffect
         }
-        loading = tracks.isEmpty()
+        loading = true
         message = null
         try {
             val found = withContext(Dispatchers.IO) { scanMediaFiles(context, uri, AUDIO_EXTENSIONS) }
             tracks = found
             withContext(Dispatchers.IO) {
-                LibraryCache.saveMedia(context, "music", found)
-                LibraryCache.saveFolder(context, "music", uri)
+                LibraryCache.saveMedia(context, cacheKey, found)
+                LibraryCache.saveFolder(context, cacheKey, uri)
             }
             playback.updateQueue(found)
             tagsByItem.clear()
@@ -107,14 +112,14 @@ internal fun MusicSection(
             }
             found.forEachIndexed { index, media ->
                 tagsByItem[media.key] = readTags(prefs, media.uri)
-                viewsByItem[media.key] = prefs.getInt("mviews_${media.key}", 0)
+                viewsByItem[media.key] = prefs.getInt("$viewsPrefix${media.key}", 0)
                 val meta = metas.getOrNull(index)
                 if (meta != null) {
                     if (meta.tags.isNotEmpty()) tagsByItem[media.key] = meta.tags
                     if (meta.author.isNotBlank()) authorByItem[media.key] = meta.author
                 }
             }
-            if (found.isEmpty()) message = "这个文件夹第一层没有音频文件。"
+            if (found.isEmpty()) message = emptyMessage
         } catch (e: SecurityException) {
             tracks = emptyList()
             tagsByItem.clear()
@@ -138,25 +143,30 @@ internal fun MusicSection(
     val detail = tracks.firstOrNull { it.uri.toString() == detailUri }
     if (detail != null) {
         MediaDetailScreen(
-            kind = MediaKind.MUSIC,
+            kind = kind,
             item = detail,
             tags = tagsFor(detail),
             views = viewsFor(detail),
             author = authorFor(detail),
             onEditAuthor = { updateAuthor(detail, it) },
+            onOpenAuthor = { authorName ->
+                detailUri = null
+                authorSearch = authorName
+            },
             onBack = { detailUri = null },
             onStart = {
                 detailUri = null
                 playback.play(detail)
             },
             onAddTag = { updateTags(detail, tagsFor(detail) + it) },
-            onRemoveTag = { updateTags(detail, tagsFor(detail) - it) }
+            onRemoveTag = { updateTags(detail, tagsFor(detail) - it) },
+            onMenu = onMenu
         )
         return
     }
 
     MediaShelfScreen(
-        kind = MediaKind.MUSIC,
+        kind = kind,
         items = tracks,
         loading = loading,
         message = message,
@@ -170,6 +180,9 @@ internal fun MusicSection(
             detailUri = it.uri.toString()
         },
         viewsFor = ::viewsFor,
+        authorFor = ::authorFor,
+        searchRequest = authorSearch,
+        onSearchRequestConsumed = { authorSearch = null },
         topContent = {
             playback.track?.let { item ->
                 MusicTopPlayer(

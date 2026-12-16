@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.content.Context
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -45,8 +45,11 @@ import java.io.File
 import java.security.MessageDigest
 
 internal const val KEY_FOLDER_URI_VIDEO = "folder_uri_video"
+internal const val KEY_FOLDER_URI_ANIME = "folder_uri_anime"
 internal const val KEY_FOLDER_URI_NOVEL = "folder_uri_novel"
 internal const val KEY_FOLDER_URI_MUSIC = "folder_uri_music"
+internal const val KEY_FOLDER_URI_AUDIOBOOK = "folder_uri_audiobook"
+internal const val KEY_FOLDER_URI_ASMR = "folder_uri_asmr"
 
 internal val VIDEO_EXTENSIONS = setOf(
     "mp4", "mkv", "avi", "mov", "webm", "m4v", "3gp", "ts", "flv", "wmv", "rmvb"
@@ -246,6 +249,16 @@ internal fun formatSize(bytes: Long): String = when {
 internal fun formatDuration(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(total / 60, total % 60)
+}
+
+/** 视频封面右上角的时长：超过 1 小时显示 时:分:秒。 */
+internal fun formatDurationLabel(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    return if (total >= 3600) {
+        "%d:%02d:%02d".format(total / 3600, (total % 3600) / 60, total % 60)
+    } else {
+        "%d:%02d".format(total / 60, total % 60)
+    }
 }
 
 /** 播放三角形图标（不依赖 material-icons 扩展包）。 */

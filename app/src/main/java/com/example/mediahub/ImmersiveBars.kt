@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.app.Activity
 import androidx.compose.runtime.Composable

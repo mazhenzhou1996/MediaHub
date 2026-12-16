@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.app.Activity
 import android.content.SharedPreferences
@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -44,6 +45,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -70,6 +74,14 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     var orientationMode by rememberSaveable(comic.uri) {
         mutableStateOf(prefs.getString(orientationPrefKey, "portrait") ?: "portrait")
     }
+    val flipPortraitKey = "reader_flip_portrait_v2"
+    val flipLandscapeKey = "reader_flip_landscape_v2"
+    var flipPortrait by rememberSaveable(comic.uri) {
+        mutableStateOf(prefs.getBoolean(flipPortraitKey, false))
+    }
+    var flipLandscape by rememberSaveable(comic.uri) {
+        mutableStateOf(prefs.getBoolean(flipLandscapeKey, false))
+    }
     val scalePrefKey = "reader_scale_mode"
     var scaleMode by rememberSaveable(comic.uri) {
         mutableStateOf(prefs.getString(scalePrefKey, "fit") ?: "fit")
@@ -80,10 +92,12 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
 
     fun applyOrientation(mode: String) {
         val activity = context as? Activity ?: return
-        activity.requestedOrientation = when (mode) {
-            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        // 让窗口始终跟随平板物理方向，避免小米平板把强制竖屏/横屏做成居中信箱模式；
+        // 阅读内容再按用户选择的方向自行旋转，确保选竖屏就是竖屏、选横屏就是横屏。
+        val target = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        activity.requestedOrientation = target
+        activity.window?.decorView?.post {
+            activity.requestedOrientation = target
         }
     }
 
@@ -128,12 +142,21 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         }
     }
 
-    // 应用阅读方向设置；离开阅读器时恢复为未指定。
+    // 应用阅读方向设置；离开阅读器时恢复为通用设置的方向。
     LaunchedEffect(orientationMode) {
         applyOrientation(orientationMode)
     }
+    // 从后台回到阅读页时也重新按阅读设置强制一次方向，避免被通用设置覆盖。
+    val readerLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(readerLifecycleOwner, orientationMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) applyOrientation(orientationMode)
+        }
+        readerLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { readerLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(Unit) {
-        onDispose { applyOrientation("system") }
+        onDispose { applyOrientationMode(context, generalOrientationMode(prefs)) }
     }
 
 
@@ -160,7 +183,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
             pages = loaded
             if (loaded.isNotEmpty()) pageTableCache[comic.key] = loaded
             // 清理页面缓存放到后台，避免打开大漫画时被遍历缓存目录拖慢
-            scope.launch(Dispatchers.IO) { runCatching { trimPageCache(context, comic.key) } }
+            scope.launch(Dispatchers.IO) { runCatching { maybeTrimPageCache(context, comic.key) } }
             if (loaded.isEmpty()) {
                 failure = "ZIP 中没有找到支持的图片（JPG、PNG、WEBP、BMP）。"
             }
@@ -192,12 +215,49 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         }
     }
 
-    Box(
+    val windowConfig = LocalConfiguration.current
+    val windowIsPortrait = windowConfig.screenWidthDp <= windowConfig.screenHeightDp
+    val targetIsPortrait = orientationMode == "portrait"
+    val rotateReaderContent = windowIsPortrait != targetIsPortrait
+    val flip180 = if (targetIsPortrait) flipPortrait else flipLandscape
+
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        when {
+        val baseRotation = if (rotateReaderContent) {
+            val windowRotation = view.display?.rotation ?: android.view.Surface.ROTATION_0
+            if (targetIsPortrait) {
+                // 设备旋转到左侧横屏时，竖屏内容应逆时针转90°，保证竖过来看是正的。
+                if (windowRotation == android.view.Surface.ROTATION_270) 90f else -90f
+            } else {
+                if (windowRotation == android.view.Surface.ROTATION_90) -90f else 90f
+            }
+        } else {
+            0f
+        }
+        val readerBoxModifier = if (rotateReaderContent) {
+            Modifier
+                .requiredWidth(maxHeight)
+                .requiredHeight(maxWidth)
+                .graphicsLayer {
+                    rotationZ = baseRotation + if (flip180) 180f else 0f
+                }
+        } else if (flip180) {
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { rotationZ = 180f }
+        } else {
+            Modifier.fillMaxSize()
+        }
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .then(readerBoxModifier)
+                .background(Color.Black)
+        ) {
+            when {
             loading -> CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
             failure != null -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -334,14 +394,41 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("屏幕方向", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                OrientationOption("竖屏", orientationMode == "portrait") {
-                                    orientationMode = "portrait"
-                                    prefs.edit().putString(orientationPrefKey, "portrait").apply()
-                                }
-                                OrientationOption("横屏", orientationMode == "landscape") {
-                                    orientationMode = "landscape"
-                                    prefs.edit().putString(orientationPrefKey, "landscape").apply()
-                                }
+                                OrientationOptionWithFlip(
+                                    label = "竖屏",
+                                    selected = orientationMode == "portrait",
+                                    flipped = flipPortrait,
+                                    onClick = {
+                                        orientationMode = "portrait"
+                                        prefs.edit().putString(orientationPrefKey, "portrait").apply()
+                                        // 即使之前已经是竖屏，也再强制一次，覆盖通用设置的横屏。
+                                        applyOrientation("portrait")
+                                    },
+                                    onFlip = {
+                                        orientationMode = "portrait"
+                                        prefs.edit().putString(orientationPrefKey, "portrait").apply()
+                                        flipPortrait = !flipPortrait
+                                        prefs.edit().putBoolean(flipPortraitKey, flipPortrait).apply()
+                                        applyOrientation("portrait")
+                                    }
+                                )
+                                OrientationOptionWithFlip(
+                                    label = "横屏",
+                                    selected = orientationMode == "landscape",
+                                    flipped = flipLandscape,
+                                    onClick = {
+                                        orientationMode = "landscape"
+                                        prefs.edit().putString(orientationPrefKey, "landscape").apply()
+                                        applyOrientation("landscape")
+                                    },
+                                    onFlip = {
+                                        orientationMode = "landscape"
+                                        prefs.edit().putString(orientationPrefKey, "landscape").apply()
+                                        flipLandscape = !flipLandscape
+                                        prefs.edit().putBoolean(flipLandscapeKey, flipLandscape).apply()
+                                        applyOrientation("landscape")
+                                    }
+                                )
 
                                 Spacer(Modifier.height(6.dp))
                                 Text("缩放方式", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -373,11 +460,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                 }
                             }
                         },
-                        confirmButton = {
-                            TextButton(onClick = { showSettings = false }) {
-                                Text("完成", fontSize = 16.sp)
-                            }
-                        }
+                        confirmButton = {}
                     )
                 }
 
@@ -393,6 +476,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
             }
         }
     }
+}
 }
 
 @Composable
@@ -505,16 +589,21 @@ private fun PageThumbnail(
 
     LaunchedEffect(page.file.absolutePath, selected) {
         // 只有缩略图真正显示时才按需解压，不做一次性解压全本。
-        if (!ready) {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
+        val ok = try {
+            withContext(Dispatchers.IO) {
+                markPageAccessed(page.file)
+                if (!ready) {
                     val entry = page.entry
                     if (entry != null) extractZipPage(context, comic, entry, page.file)
-                    page.file.isFile && page.file.length() > 0L
-                }.getOrDefault(false)
+                }
+                page.file.isFile && page.file.length() > 0L
             }
-            if (ok) ready = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
         }
+        if (ok) ready = true
     }
 
     val thumbH = with(LocalDensity.current) { height.roundToPx() }
@@ -579,22 +668,32 @@ private fun ReaderPage(comic: Comic, page: ComicPage, scaleMode: String) {
         mutableStateOf(page.file.isFile && page.file.length() > 0L)
     }
     var failed by remember(page.file.absolutePath) { mutableStateOf(false) }
+    var errorMessage by remember(page.file.absolutePath) { mutableStateOf<String?>(null) }
+    var retryToken by remember(page.file.absolutePath) { mutableIntStateOf(0) }
 
-    LaunchedEffect(page.file.absolutePath) {
-        if (!ready && !failed) {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    val entry = page.entry
-                    if (entry != null) extractZipPage(context, comic, entry, page.file)
-                    page.file.isFile && page.file.length() > 0L
-                }.getOrDefault(false)
+    LaunchedEffect(page.file.absolutePath, retryToken) {
+        failed = false
+        errorMessage = null
+        val result = try {
+            withContext(Dispatchers.IO) {
+                markPageAccessed(page.file)
+                val entry = page.entry
+                if (entry != null && (!ready || retryToken > 0)) {
+                    extractZipPage(context, comic, entry, page.file)
+                }
+                page.file.isFile && page.file.length() > 0L
             }
-            if (ok) ready = true else failed = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorMessage = e.message
+            false
         }
+        if (result) ready = true else failed = true
     }
 
     // 漫画页通常不透明，允许 RGB_565 解码可把单页内存占用减半。
-    val request = remember(page.file.absolutePath, ready) {
+    val request = remember(page.file.absolutePath, ready, retryToken) {
         ImageRequest.Builder(context)
             .data(page.file)
             .allowRgb565(true)
@@ -614,18 +713,64 @@ private fun ReaderPage(comic: Comic, page: ComicPage, scaleMode: String) {
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
-            failed -> Text("这一页图片无法打开", color = Color.White)
+            failed -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Text(
+                    errorMessage ?: "这一页图片无法打开",
+                    color = Color.White,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                OutlinedButton(
+                    onClick = { retryToken++ },
+                    shape = RectangleShape
+                ) {
+                    Text("重试", color = Color.White)
+                }
+            }
             !ready -> CircularProgressIndicator(color = Color.White)
             else -> AsyncImage(
                 model = request,
                 contentDescription = page.name,
                 modifier = imageModifier,
                 contentScale = contentScale,
-                onError = { failed = true }
+                onError = {
+                    errorMessage = "图片解码失败，可重试或检查文件是否损坏"
+                    failed = true
+                }
             )
         }
     }
 }
+@Composable
+private fun OrientationOptionWithFlip(
+    label: String,
+    selected: Boolean,
+    flipped: Boolean,
+    onClick: () -> Unit,
+    onFlip: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Spacer(Modifier.width(10.dp))
+        Text(label, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        TextButton(onClick = onFlip) {
+            Text(
+                if (flipped) "已旋转180°" else "旋转180°",
+                fontSize = 14.sp
+            )
+        }
+    }
+}
+
 @Composable
 private fun OrientationOption(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(

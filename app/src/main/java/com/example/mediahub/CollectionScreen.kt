@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -6,9 +6,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -27,7 +30,8 @@ internal fun ComicCollectionScreen(
     group: ComicGroup,
     tagsFor: (Comic) -> List<String>,
     onBack: () -> Unit,
-    onOpenComic: (Comic) -> Unit
+    onOpenComic: (Comic) -> Unit,
+    onMenu: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -77,12 +81,17 @@ internal fun ComicCollectionScreen(
                     )
                 },
                 navigationIcon = {
-                    TextButton(
-                        onClick = onBack,
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = androidx.compose.ui.graphics.Color.White
-                        )
-                    ) { Text("返回") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onMenu) {
+                            Icon(Icons.Default.Menu, contentDescription = "主菜单")
+                        }
+                        TextButton(
+                            onClick = onBack,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = androidx.compose.ui.graphics.Color.White
+                            )
+                        ) { Text("返回") }
+                    }
                 }
             )
         }

@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -70,9 +73,12 @@ internal val ShelfWood = Color(0xFFDDBE8E)
 
 private enum class ShelfSection(val title: String) {
     COMIC("漫画"),
-    VIDEO("视频"),
+    ANIME("动漫"),
+    VIDEO("AV"),
     NOVEL("小说"),
-    MUSIC("音乐")
+    MUSIC("音乐"),
+    AUDIOBOOK("有声书"),
+    ASMR("ASMR")
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -85,14 +91,18 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     }
     var folderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI, null)?.let(Uri::parse)) }
     var videoFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_VIDEO, null)?.let(Uri::parse)) }
+    var animeFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_ANIME, null)?.let(Uri::parse)) }
     var novelFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_NOVEL, null)?.let(Uri::parse)) }
     var musicFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_MUSIC, null)?.let(Uri::parse)) }
-    var showFolderDialog by rememberSaveable { mutableStateOf(false) }
+    var audiobookFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_AUDIOBOOK, null)?.let(Uri::parse)) }
+    var asmrFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_ASMR, null)?.let(Uri::parse)) }
+    var generalOrientation by remember { mutableStateOf(generalOrientationMode(prefs)) }
     var comics by remember { mutableStateOf(LibraryCache.loadComics(context)) }
     val tagsByComic = remember { mutableStateMapOf<String, List<String>>() }
     val authorByComic = remember { mutableStateMapOf<String, String>() }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var query by remember { mutableStateOf("") }
+    var queryInput by rememberSaveable { mutableStateOf("") }
     // 顶栏放大镜：展开/收起书名+标签搜索框。
     var comicSearchOpen by rememberSaveable { mutableStateOf(false) }
     // 滚动位置提升到最外层：打开详情/阅读器时书架子树会被销毁，状态不能跟着丢。
@@ -124,24 +134,29 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     // 下滑翻看时顶栏和标签一起收起，把屏幕让给书架；回到顶部自动展开。
     val landscapeNow = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
     val activeComicGrid = if (landscapeNow) comicLandscapeGridState else comicGridState
-    // 只在“是否已滑过阈值”这个布尔值真正变化时重组，滚动偏移本身不触发顶层重组。
-    val scrolledAway by remember(landscapeNow) {
-        derivedStateOf {
-            val state = if (landscapeNow) comicLandscapeGridState else comicGridState
-            state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 40
-        }
-    }
+    // 蓝栏和标签区使用同一个滚动偏移整体折叠，避免分别动画造成缝隙。
+    val headerScroll = remember { ShelfHeaderScrollState() }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanToken by remember { mutableStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(generalOrientation, readerUri) {
+        if (readerUri == null) applyOrientationMode(context, generalOrientation)
+    }
+
     // 全局音乐播放器：切换页面后继续播放。
     val musicPlayback = remember { MusicPlayback(context, prefs) }
     var musicExpanded by rememberSaveable { mutableStateOf(false) }
-    DisposableEffect(musicPlayback) {
-        onDispose { musicPlayback.release() }
+    val audiobookPlayback = remember { MusicPlayback(context, prefs) }
+    val asmrPlayback = remember { MusicPlayback(context, prefs) }
+    DisposableEffect(musicPlayback, audiobookPlayback, asmrPlayback) {
+        onDispose {
+            musicPlayback.release()
+            audiobookPlayback.release()
+            asmrPlayback.release()
+        }
     }
     LaunchedEffect(musicPlayback.playing, musicPlayback.prepared) {
         while (musicPlayback.prepared && musicPlayback.playing) {
@@ -250,7 +265,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
             loading = false
             return@LaunchedEffect
         }
-        loading = comics.isEmpty()
+        loading = true
         message = null
         try {
             val found = withContext(Dispatchers.IO) {
@@ -263,23 +278,21 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                 LibraryCache.saveComics(context, found)
                 LibraryCache.saveFolder(context, "comics", uri)
             }
-            tagsByComic.clear()
-            authorByComic.clear()
-            // 侧车元数据在 IO 线程批量读：每个文件都要遍历一次目录的 SAF 查询放在主线程，
-            // 书架一多就会卡住好几秒（点进去之后滑不动就是这个原因）。
-            val metas = withContext(Dispatchers.IO) {
+            // SharedPreferences 和侧车文件读取也放到 IO，避免大量漫画时点击扫描后主线程连续读盘。
+            val metadata = withContext(Dispatchers.IO) {
                 found.map { comic ->
-                    runCatching { MetaStore.read(context, comic.uri, comic.fileName) }.getOrNull()
+                    val storedTags = readTags(prefs, comic.uri)
+                    val meta = runCatching {
+                        MetaStore.read(context, comic.uri, comic.fileName)
+                    }.getOrNull()
+                    Triple(canonicalComicId(comic.uri), storedTags, meta)
                 }
             }
-            found.forEachIndexed { index, comic ->
-                val id = canonicalComicId(comic.uri)
-                tagsByComic[id] = readTags(prefs, comic.uri)
-                val meta = metas.getOrNull(index)
-                if (meta != null) {
-                    if (meta.tags.isNotEmpty()) tagsByComic[id] = meta.tags
-                    if (meta.author.isNotBlank()) authorByComic[id] = meta.author
-                }
+            tagsByComic.clear()
+            authorByComic.clear()
+            metadata.forEach { (id, storedTags, meta) ->
+                tagsByComic[id] = meta?.tags?.takeIf { it.isNotEmpty() } ?: storedTags
+                if (meta?.author?.isNotBlank() == true) authorByComic[id] = meta.author
             }
             if (found.isEmpty()) message = "这个文件夹第一层没有 ZIP 文件。"
         } catch (e: SecurityException) {
@@ -304,13 +317,23 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
     val needle = query.trim()
     val groups = remember(comics) { groupComics(comics) }
 
+    // 点搜索后还没输入关键字就向下滑书架：自动收起搜索框。
+    LaunchedEffect(headerScroll.downScrollTick) {
+        if (headerScroll.downScrollTick > 0 && comicSearchOpen && query.isBlank() && queryInput.isBlank()) {
+            comicSearchOpen = false
+            keyboard?.hide()
+        }
+    }
+
     fun comicMatches(comic: Comic): Boolean {
         val comicTags = tagsFor(comic)
+        val comicAuthor = authorFor(comic)
         // 选中多个标签时取交集：必须同时拥有所选的每一个标签。
         val tagMatches = selectedTags.isEmpty() || selectedTags.all { it in comicTags }
         val textMatches = needle.isEmpty() ||
             comic.name.contains(needle, ignoreCase = true) ||
-            comicTags.any { it.contains(needle, ignoreCase = true) }
+            comicTags.any { it.contains(needle, ignoreCase = true) } ||
+            comicAuthor.contains(needle, ignoreCase = true)
         return tagMatches && textMatches
     }
 
@@ -335,39 +358,103 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
         detailUri = null
         collectionKey = null
         query = ""
+        queryInput = ""
         selectedTags = setOf(tag)
         scope.launch { runCatching { comicGridState.scrollToItem(0) } }
     }
+    // 详情页点作者：清掉标签筛选，回到书架按作者名搜索并展开搜索框。
+    val jumpToAuthor: (String) -> Unit = { authorName ->
+        detailUri = null
+        collectionKey = null
+        selectedTags = emptySet()
+        query = authorName
+        queryInput = authorName
+        comicSearchOpen = true
+        scope.launch { runCatching { activeComicGrid.scrollToItem(0) } }
+    }
+    // 标签栏“重置”：清除标签筛选和关键字搜索，并收起搜索框。
+    val resetComicFilters: () -> Unit = {
+        selectedTags = emptySet()
+        query = ""
+        queryInput = ""
+        comicSearchOpen = false
+        keyboard?.hide()
+    }
     if (detailComic != null) {
-        ComicDetailScreen(
-            comic = detailComic,
-            tags = tagsFor(detailComic),
-            author = authorFor(detailComic),
-            views = comicViews[detailComic.key] ?: 0,
-            onBack = { detailUri = null },
-            onRead = {
-                bumpComicViews(detailComic)
-                readerUri = detailUri
-            },
-            onAddTag = { updateTags(detailComic, tagsFor(detailComic) + it) },
-            onRemoveTag = { updateTags(detailComic, tagsFor(detailComic) - it) },
-            onEditAuthor = { updateAuthor(detailComic, it) },
-            onOpenTag = jumpToTag
-        )
+        Box(Modifier.fillMaxSize()) {
+            ComicDetailScreen(
+                comic = detailComic,
+                tags = tagsFor(detailComic),
+                author = authorFor(detailComic),
+                views = comicViews[detailComic.key] ?: 0,
+                onBack = { detailUri = null },
+                onRead = {
+                    bumpComicViews(detailComic)
+                    readerUri = detailUri
+                },
+                onAddTag = { updateTags(detailComic, tagsFor(detailComic) + it) },
+                onRemoveTag = { updateTags(detailComic, tagsFor(detailComic) - it) },
+                onEditAuthor = { updateAuthor(detailComic, it) },
+                onOpenAuthor = jumpToAuthor,
+                onOpenTag = jumpToTag,
+                onMenu = { menuOpen = true }
+            )
+            MainMenuOverlay(
+                open = menuOpen,
+                showSettings = showSettingsScreen,
+                section = section,
+                onClose = { menuOpen = false },
+                onSelectSection = { selected ->
+                    sectionName = selected.name
+                    showSettingsScreen = false
+                    detailUri = null
+                    collectionKey = null
+                    menuOpen = false
+                },
+                onOpenSettings = {
+                    showSettingsScreen = true
+                    detailUri = null
+                    collectionKey = null
+                    menuOpen = false
+                }
+            )
+        }
         return
     }
 
     val collectionGroup = groups.firstOrNull { it.key == collectionKey }
     if (collectionGroup != null) {
-        // 合集内部也按浏览量从高到低排。
-        ComicCollectionScreen(
-            group = collectionGroup.copy(
-                comics = collectionGroup.comics.sortedByDescending { comicViews[it.key] ?: 0 }
-            ),
-            tagsFor = ::tagsFor,
-            onBack = { collectionKey = null },
-            onOpenComic = { detailUri = it.uri.toString() }
-        )
+        Box(Modifier.fillMaxSize()) {
+            // 合集内部也按浏览量从高到低排。
+            ComicCollectionScreen(
+                group = collectionGroup.copy(
+                    comics = collectionGroup.comics.sortedByDescending { comicViews[it.key] ?: 0 }
+                ),
+                tagsFor = ::tagsFor,
+                onBack = { collectionKey = null },
+                onOpenComic = { detailUri = it.uri.toString() },
+                onMenu = { menuOpen = true }
+            )
+            MainMenuOverlay(
+                open = menuOpen,
+                showSettings = showSettingsScreen,
+                section = section,
+                onClose = { menuOpen = false },
+                onSelectSection = { selected ->
+                    sectionName = selected.name
+                    showSettingsScreen = false
+                    detailUri = null
+                    collectionKey = null
+                    menuOpen = false
+                },
+                onOpenSettings = {
+                    showSettingsScreen = true
+                    detailUri = null
+                    collectionKey = null
+                    menuOpen = false
+                }
+            )
+        }
         return
     }
 
@@ -388,10 +475,56 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                     )
                 }
             ) { padding ->
-                ShelfSettingsContent(prefs = prefs, modifier = Modifier.padding(padding))
+                ShelfSettingsContent(
+                    prefs = prefs,
+                    generalOrientation = generalOrientation,
+                    onGeneralOrientationChange = { mode ->
+                        generalOrientation = mode
+                        prefs.edit().putString(KEY_GENERAL_ORIENTATION, mode).apply()
+                        applyOrientationMode(context, mode)
+                    },
+                    comicFolderUri = folderUri,
+                    videoFolderUri = videoFolderUri,
+                    animeFolderUri = animeFolderUri,
+                    novelFolderUri = novelFolderUri,
+                    musicFolderUri = musicFolderUri,
+                    audiobookFolderUri = audiobookFolderUri,
+                    asmrFolderUri = asmrFolderUri,
+                    onPickComicFolder = ::pickFolder,
+                    onPickVideoFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_VIDEO) { videoFolderUri = it }
+                    },
+                    onPickAnimeFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_ANIME) { animeFolderUri = it }
+                    },
+                    onPickNovelFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_NOVEL) { novelFolderUri = it }
+                    },
+                    onPickMusicFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_MUSIC) { musicFolderUri = it }
+                    },
+                    onPickAudiobookFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_AUDIOBOOK) { audiobookFolderUri = it }
+                    },
+                    onPickAsmrFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_ASMR) { asmrFolderUri = it }
+                    },
+                    modifier = Modifier.padding(padding)
+                )
             }
         } else if (section != ShelfSection.COMIC) {
             when (section) {
+                ShelfSection.ANIME -> VideoSection(
+                    folderUri = animeFolderUri,
+                    onPickFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_ANIME) { animeFolderUri = it }
+                    },
+                    onMenu = { menuOpen = true },
+                    kind = MediaKind.ANIME,
+                    cacheKey = "anime",
+                    viewsPrefix = "aviews_",
+                    emptyMessage = "这个文件夹第一层没有动漫文件。"
+                )
                 ShelfSection.VIDEO -> VideoSection(
                     folderUri = videoFolderUri,
                     onPickFolder = {
@@ -414,16 +547,40 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                     onMenu = { menuOpen = true },
                     playback = musicPlayback
                 )
+                ShelfSection.AUDIOBOOK -> MusicSection(
+                    folderUri = audiobookFolderUri,
+                    onPickFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_AUDIOBOOK) { audiobookFolderUri = it }
+                    },
+                    onMenu = { menuOpen = true },
+                    playback = audiobookPlayback,
+                    kind = MediaKind.AUDIOBOOK,
+                    cacheKey = "audiobook",
+                    viewsPrefix = "abviews_",
+                    emptyMessage = "这个文件夹第一层没有音频文件。"
+                )
+                ShelfSection.ASMR -> MusicSection(
+                    folderUri = asmrFolderUri,
+                    onPickFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_ASMR) { asmrFolderUri = it }
+                    },
+                    onMenu = { menuOpen = true },
+                    playback = asmrPlayback,
+                    kind = MediaKind.ASMR,
+                    cacheKey = "asmr",
+                    viewsPrefix = "asviews_",
+                    emptyMessage = "这个文件夹第一层没有音频文件。"
+                )
                 else -> Unit
             }
         } else {
             Scaffold(
                 containerColor = ShelfWood,
                 topBar = {
-                    AnimatedVisibility(
-                        visible = !scrolledAway,
-                        enter = slideInVertically { -it },
-                        exit = slideOutVertically { -it }
+                    Box(
+                        Modifier.graphicsLayer {
+                            translationY = headerScroll.offsetPx
+                        }
                     ) {
                     TopAppBar(
                         title = { Text("漫画（${visibleGroups.size}）", fontWeight = FontWeight.Bold) },
@@ -441,9 +598,14 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                         actions = {
                             // 搜索图标放在"重新扫描"左边：按书名或标签筛选。
                             IconButton(onClick = {
-                                comicSearchOpen = !comicSearchOpen
-                                if (!comicSearchOpen) {
+                                val nextOpen = !comicSearchOpen
+                                comicSearchOpen = nextOpen
+                                if (nextOpen) {
+                                    queryInput = query
+                                } else {
                                     query = ""
+                                    queryInput = ""
+                                    keyboard?.hide()
                                 }
                             }) {
                                 Icon(
@@ -464,6 +626,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                     )
                     }
                 }
+
             ) { padding ->
                 if (folderUri == null) {
                     Box(
@@ -491,33 +654,36 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             WindowInsets.navigationBars.getBottom(density).toDp()
                         }
                         val fixedTopBarDp = 64.dp
-                        var tagsHeightPx by remember { mutableStateOf(0) }
+                        var tagsHeightPx by remember { mutableIntStateOf(0) }
                         val measuredTagsDp = with(density) { tagsHeightPx.toDp() }
-                        // 头部高度只在展开时更新并锁定；收起动画/标签折叠不改变网格内边距，防止跳变。
-                        var headerDp by remember(landscapeNow) {
-                            mutableStateOf(statusBarDp + fixedTopBarDp)
-                        }
+                        val headerHeightDp = statusBarDp + fixedTopBarDp + measuredTagsDp
+                        val headerVisibleDp = (
+                            headerHeightDp + with(density) { headerScroll.offsetPx.toDp() }
+                        ).coerceAtLeast(0.dp)
                         SideEffect {
-                            if (!scrolledAway) {
-                                val total = statusBarDp + fixedTopBarDp + measuredTagsDp
-                                if (total > headerDp) headerDp = total
+                            val fixedHeaderPx = with(density) {
+                                (statusBarDp + fixedTopBarDp).roundToPx()
                             }
+                            val totalHeaderPx = fixedHeaderPx + tagsHeightPx
+                            headerScroll.heightPx = totalHeaderPx
+                            headerScroll.offsetPx = headerScroll.offsetPx
+                                .coerceIn(-totalHeaderPx.toFloat(), 0f)
                         }
                         if (comics.isNotEmpty()) {
                             var tagsExpanded by rememberSaveable { mutableStateOf(false) }
-                            var queryInput by rememberSaveable { mutableStateOf(query) }
-                            // 顶栏收起时，标签区一起隐藏，整屏留给书架。
-                            val tagsHidden = scrolledAway
                             Column(
                                 Modifier
                                     .align(Alignment.TopCenter)
+                                    .zIndex(2f)
                                     .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = headerScroll.offsetPx
+                                    }
                                     .padding(top = statusBarDp + fixedTopBarDp)
                                     .onSizeChanged { size ->
                                         if (size.height > 0) tagsHeightPx = size.height
                                     }
                                     .clipToBounds()
-                                    .then(if (tagsHidden) Modifier.height(0.dp) else Modifier)
                                     .background(Color.White)
                                     .padding(horizontal = 16.dp, vertical = 4.dp)
                             ) {
@@ -559,8 +725,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                             shape = RectangleShape
                                         )
                                     }
+                                    AssistChip(
+                                        onClick = resetComicFilters,
+                                        label = { Text("重置") },
+                                        shape = RectangleShape
+                                    )
                                 }
-                                if (tagsExpanded || comicSearchOpen) {
+                                if (comicSearchOpen) {
                                     Row(
                                         Modifier.fillMaxWidth().padding(top = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -570,7 +741,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                             onValueChange = { queryInput = it },
                                             modifier = Modifier.weight(1f),
                                             singleLine = true,
-                                            placeholder = { Text("搜索书名或标签") },
+                                            placeholder = { Text("搜索书名、作者或标签") },
                                             trailingIcon = {
                                                 if (queryInput.isNotEmpty()) {
                                                     TextButton(onClick = {
@@ -598,12 +769,34 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             }
                         }
 
-                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (loading) {
+                            Column(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .zIndex(3f)
+                                    .fillMaxWidth()
+                                    .padding(top = headerVisibleDp)
+                            ) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                Text(
+                                    "正在扫描漫画…",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .background(Color.White.copy(alpha = 0.88f))
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                         message?.let {
                             Text(
                                 it,
                                 color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(vertical = 8.dp)
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .zIndex(3f)
+                                    .padding(start = 16.dp, end = 16.dp, top = headerVisibleDp + 8.dp)
                             )
                         }
 
@@ -619,25 +812,29 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             }
                         } else {
                             BoxWithConstraints(
-                                Modifier.fillMaxSize()
+                                Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(headerScroll.connection)
                             ) {
                                 val portrait = maxWidth < maxHeight
-                                // 头部悬浮在网格上；封面按“屏幕高度 - 展开的头部”计算，保证首屏两行。
-                                // 头部收起时网格约束不变，因此不会产生跳动。
-                                val shelfHeight = maxHeight - headerDp - navBarDp
-                                val fillerCount = (5 - visibleGroups.size % 5) % 5
+                                // 封面尺寸按头部完整展开时计算；折叠时不重新缩放卡片，避免滚动中跳动。
+                                val shelfHeight = maxHeight - headerHeightDp - navBarDp
+                                val portraitColumns = 4
+                                val landscapeColumns = 5
                                 if (portrait) {
-                                    // 竖屏：一行 5 个，向下滚动显示更多。
-                                    val cellWidth = maxWidth / 5
+                                    // 竖屏按用户要求一行 4 个；横屏保持原来的 5 列密度。
+                                    val columns = portraitColumns
+                                    val fillerCount = (columns - visibleGroups.size % columns) % columns
+                                    val cellWidth = maxWidth / columns
                                     val cover = cellWidth - 16.dp
                                     val maxCover = DpSize(cover, cover / 0.72f)
                                     LazyVerticalGrid(
                                         state = comicGridState,
-                                        columns = GridCells.Fixed(5),
+                                        columns = GridCells.Fixed(columns),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
+                                        contentPadding = PaddingValues(top = headerVisibleDp, bottom = navBarDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -661,12 +858,14 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     }
                                 } else {
                                     // 横屏：一行 5 个；按锁定的书架高度反推封面，一屏正好两行，封面尽量放大。
+                                    val columns = landscapeColumns
+                                    val fillerCount = (columns - visibleGroups.size % columns) % columns
                                     val plankH = 52.dp
                                     val topGap = 12.dp
                                     val rowBudget = shelfHeight / 2
                                     var coverH = rowBudget - plankH - topGap
                                     var coverW = coverH * 0.72f
-                                    val cellW = maxWidth / 5
+                                    val cellW = maxWidth / columns
                                     val maxW = cellW - 18.dp
                                     if (coverW > maxW) {
                                         coverW = maxW
@@ -675,11 +874,11 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     val maxCover = DpSize(coverW, coverH)
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
-                                        columns = GridCells.Fixed(5),
+                                        columns = GridCells.Fixed(columns),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerDp, bottom = navBarDp)
+                                        contentPadding = PaddingValues(top = headerVisibleDp, bottom = navBarDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -730,89 +929,74 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
             )
         }
 
-        // ===== 主菜单浮层 =====
-        // 点菜单按钮从左侧展开；点菜单外任意区域（遮罩）收起，不再需要划动切换。
-        if (menuOpen) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { menuOpen = false }
-            )
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxHeight()
-                    .width(300.dp),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 8.dp
-            ) {
-                Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
-                    Text(
-                        "主菜单",
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    HorizontalDivider()
-                    MenuRow("文件夹", false) {
-                        showFolderDialog = true
-                        menuOpen = false
-                    }
-                    ShelfSection.entries.forEach { entry ->
-                        MenuRow(
-                            text = entry.title,
-                            selected = !showSettingsScreen && section == entry
-                        ) {
-                            sectionName = entry.name
-                            showSettingsScreen = false
-                            menuOpen = false
-                        }
-                    }
-                    HorizontalDivider()
-                    MenuRow("设置", showSettingsScreen) {
-                        showSettingsScreen = true
-                        menuOpen = false
-                    }
-                }
-            }
-        }
-    }
-
-    if (showFolderDialog) {
-        AlertDialog(
-            onDismissRequest = { showFolderDialog = false },
-            title = { Text("选择文件夹") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    FolderDialogRow("漫画", folderLabel(folderUri)) {
-                        showFolderDialog = false
-                        pickFolder()
-                    }
-                    FolderDialogRow("视频", folderLabel(videoFolderUri)) {
-                        showFolderDialog = false
-                        pickMediaFolder(KEY_FOLDER_URI_VIDEO) { videoFolderUri = it }
-                    }
-                    FolderDialogRow("小说", folderLabel(novelFolderUri)) {
-                        showFolderDialog = false
-                        pickMediaFolder(KEY_FOLDER_URI_NOVEL) { novelFolderUri = it }
-                    }
-                    FolderDialogRow("音乐", folderLabel(musicFolderUri)) {
-                        showFolderDialog = false
-                        pickMediaFolder(KEY_FOLDER_URI_MUSIC) { musicFolderUri = it }
-                    }
-                }
+        MainMenuOverlay(
+            open = menuOpen,
+            showSettings = showSettingsScreen,
+            section = section,
+            onClose = { menuOpen = false },
+            onSelectSection = { selected ->
+                sectionName = selected.name
+                showSettingsScreen = false
+                menuOpen = false
             },
-            confirmButton = {
-                TextButton(onClick = { showFolderDialog = false }) { Text("关闭") }
+            onOpenSettings = {
+                showSettingsScreen = true
+                menuOpen = false
             }
         )
     }
 }
 
-/** 显示文件夹路径的最后一段，便于在弹窗里确认当前选择。 */
+@Composable
+private fun MainMenuOverlay(
+    open: Boolean,
+    showSettings: Boolean,
+    section: ShelfSection,
+    onClose: () -> Unit,
+    onSelectSection: (ShelfSection) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    if (!open) return
+    Box(
+        Modifier
+            .fillMaxSize()
+            .zIndex(10f)
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose
+            )
+    ) {
+        Surface(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .width(300.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 8.dp
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp)) {
+                Text(
+                    "主菜单",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.titleLarge
+                )
+                HorizontalDivider()
+                ShelfSection.entries.forEach { entry ->
+                    MenuRow(
+                        text = entry.title,
+                        selected = !showSettings && section == entry
+                    ) { onSelectSection(entry) }
+                }
+                HorizontalDivider()
+                MenuRow("设置", showSettings, onOpenSettings)
+            }
+        }
+    }
+}
+
+/** 显示文件夹路径的最后一段，便于在设置页确认当前选择。 */
 private fun folderLabel(uri: Uri?): String {
     if (uri == null) return "未选择"
     val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: uri.toString()
@@ -839,24 +1023,52 @@ private fun FolderDialogRow(title: String, current: String, onPick: () -> Unit) 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShelfSettingsContent(
     prefs: android.content.SharedPreferences,
+    generalOrientation: String,
+    onGeneralOrientationChange: (String) -> Unit,
+    comicFolderUri: Uri?,
+    videoFolderUri: Uri?,
+    animeFolderUri: Uri?,
+    novelFolderUri: Uri?,
+    musicFolderUri: Uri?,
+    audiobookFolderUri: Uri?,
+    asmrFolderUri: Uri?,
+    onPickComicFolder: () -> Unit,
+    onPickVideoFolder: () -> Unit,
+    onPickAnimeFolder: () -> Unit,
+    onPickNovelFolder: () -> Unit,
+    onPickMusicFolder: () -> Unit,
+    onPickAudiobookFolder: () -> Unit,
+    onPickAsmrFolder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var moduleName by rememberSaveable { mutableStateOf(ShelfSection.COMIC.name) }
-    val module = runCatching { ShelfSection.valueOf(moduleName) }.getOrDefault(ShelfSection.COMIC)
+    var tab by rememberSaveable { mutableStateOf("general") }
+    val module = runCatching { ShelfSection.valueOf(tab) }.getOrNull()
 
     Column(
         modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = tab == "general",
+                onClick = { tab = "general" },
+                label = { Text("通用") },
+                shape = RectangleShape
+            )
             ShelfSection.entries.forEach { item ->
                 FilterChip(
                     selected = module == item,
-                    onClick = { moduleName = item.name },
+                    onClick = { tab = item.name },
                     label = { Text(item.title) }, shape = RectangleShape
                 )
             }
@@ -864,10 +1076,77 @@ private fun ShelfSettingsContent(
         Spacer(Modifier.height(12.dp))
         when (module) {
             ShelfSection.COMIC -> ComicSettings(prefs)
+            ShelfSection.ANIME -> VideoSettings(prefs)
             ShelfSection.VIDEO -> VideoSettings(prefs)
             ShelfSection.NOVEL -> NovelSettings(prefs)
             ShelfSection.MUSIC -> MusicSettings(prefs)
+            ShelfSection.AUDIOBOOK -> MusicSettings(prefs)
+            ShelfSection.ASMR -> MusicSettings(prefs)
+            null -> GeneralSettings(
+                orientationMode = generalOrientation,
+                onOrientationChange = onGeneralOrientationChange,
+                comicFolderUri = comicFolderUri,
+                videoFolderUri = videoFolderUri,
+                animeFolderUri = animeFolderUri,
+                novelFolderUri = novelFolderUri,
+                musicFolderUri = musicFolderUri,
+                audiobookFolderUri = audiobookFolderUri,
+                asmrFolderUri = asmrFolderUri,
+                onPickComicFolder = onPickComicFolder,
+                onPickVideoFolder = onPickVideoFolder,
+                onPickAnimeFolder = onPickAnimeFolder,
+                onPickNovelFolder = onPickNovelFolder,
+                onPickMusicFolder = onPickMusicFolder,
+                onPickAudiobookFolder = onPickAudiobookFolder,
+                onPickAsmrFolder = onPickAsmrFolder
+            )
         }
+    }
+}
+
+@Composable
+private fun GeneralSettings(
+    orientationMode: String,
+    onOrientationChange: (String) -> Unit,
+    comicFolderUri: Uri?,
+    videoFolderUri: Uri?,
+    animeFolderUri: Uri?,
+    novelFolderUri: Uri?,
+    musicFolderUri: Uri?,
+    audiobookFolderUri: Uri?,
+    asmrFolderUri: Uri?,
+    onPickComicFolder: () -> Unit,
+    onPickVideoFolder: () -> Unit,
+    onPickAnimeFolder: () -> Unit,
+    onPickNovelFolder: () -> Unit,
+    onPickMusicFolder: () -> Unit,
+    onPickAudiobookFolder: () -> Unit,
+    onPickAsmrFolder: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("通用", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        Text("屏幕方向", style = MaterialTheme.typography.titleSmall)
+        SettingsOption("跟随系统", orientationMode == "system") { onOrientationChange("system") }
+        SettingsOption("竖屏", orientationMode == "portrait") { onOrientationChange("portrait") }
+        SettingsOption("横屏", orientationMode == "landscape") { onOrientationChange("landscape") }
+
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+        Text("媒体文件夹", style = MaterialTheme.typography.titleSmall)
+        FolderDialogRow("漫画", folderLabel(comicFolderUri), onPickComicFolder)
+        FolderDialogRow("动漫", folderLabel(animeFolderUri), onPickAnimeFolder)
+        FolderDialogRow("AV", folderLabel(videoFolderUri), onPickVideoFolder)
+        FolderDialogRow("小说", folderLabel(novelFolderUri), onPickNovelFolder)
+        FolderDialogRow("音乐", folderLabel(musicFolderUri), onPickMusicFolder)
+        FolderDialogRow("有声书", folderLabel(audiobookFolderUri), onPickAudiobookFolder)
+        FolderDialogRow("ASMR", folderLabel(asmrFolderUri), onPickAsmrFolder)
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "切换文件夹后会自动扫描对应模块；漫画、小说和视频的独立阅读/播放方向仍可在各自设置中调整。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -918,7 +1197,6 @@ private fun ComicSettings(prefs: android.content.SharedPreferences) {
 @Composable
 private fun VideoSettings(prefs: android.content.SharedPreferences) {
     var orientationMode by remember { mutableStateOf(prefs.getString("video_orientation", "system") ?: "system") }
-    var rememberPosition by remember { mutableStateOf(prefs.getBoolean("remember_position_video", true)) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("视频播放页", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
@@ -936,13 +1214,6 @@ private fun VideoSettings(prefs: android.content.SharedPreferences) {
         SettingsOption("横屏", orientationMode == "landscape") {
             orientationMode = "landscape"
             prefs.edit().putString("video_orientation", "landscape").apply()
-        }
-
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-
-        SettingsSwitch("记忆播放位置", rememberPosition) {
-            rememberPosition = it
-            prefs.edit().putBoolean("remember_position_video", it).apply()
         }
     }
 }

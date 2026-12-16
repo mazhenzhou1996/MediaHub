@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import androidx.activity.compose.BackHandler
 import android.widget.Toast
@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.RectangleShape
@@ -51,7 +53,9 @@ internal fun ComicDetailScreen(
     onAddTag: (String) -> Unit,
     onRemoveTag: (String) -> Unit,
     onEditAuthor: (String) -> Unit = {},
-    onOpenTag: (String) -> Unit = {}
+    onOpenAuthor: (String) -> Unit = {},
+    onOpenTag: (String) -> Unit = {},
+    onMenu: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -156,10 +160,15 @@ internal fun ComicDetailScreen(
                 ),
                 title = { Text("漫画详情", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    TextButton(
-                        onClick = onBack,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
-                    ) { Text("返回") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onMenu) {
+                            Icon(Icons.Default.Menu, contentDescription = "主菜单")
+                        }
+                        TextButton(
+                            onClick = onBack,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                        ) { Text("返回") }
+                    }
                 }
             )
         }
@@ -239,8 +248,17 @@ internal fun ComicDetailScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (author.isBlank()) "作者：未填写" else "作者：$author",
+                            modifier = if (author.isNotBlank()) {
+                                Modifier.clickable { onOpenAuthor(author) }
+                            } else {
+                                Modifier
+                            },
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (author.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                         TextButton(onClick = { authorEditorOpen = true }) { Text("编辑") }
                     }

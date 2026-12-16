@@ -1,4 +1,4 @@
-package com.example.comicshelf
+package com.example.mediahub
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Menu
@@ -42,10 +44,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
+
+private val NOVEL_CHAPTER_REGEX = Regex(
+    """^(第\s*[0-9一二三四五六七八九十百千万零两]+\s*[章节回卷部篇集]|序章|楔子|番外|尾声|Chapter\s+\d+)""",
+    RegexOption.IGNORE_CASE
+)
+
+private val novelChapterCountCache = ConcurrentHashMap<String, Int>()
+
+internal data class NovelDocument(
+    val lines: List<String>,
+    val chapters: List<Pair<Int, String>>
+)
+
+/** 统一小说分行、清理和章节识别规则，供阅读器与详情页复用。 */
+internal fun parseNovelDocument(text: String): NovelDocument {
+    val lines = text.split('\n')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    val chapters = lines.mapIndexedNotNull { index, line ->
+        if (line.length <= 40 && NOVEL_CHAPTER_REGEX.containsMatchIn(line)) {
+            index to line
+        } else {
+            null
+        }
+    }
+    return NovelDocument(lines, chapters)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,6 +98,7 @@ internal fun NovelSection(
     val scope = rememberCoroutineScope()
     var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
     var readingKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var authorSearch by remember { mutableStateOf<String?>(null) }
 
     fun tagsFor(item: MediaItem): List<String> = tagsByItem[item.key].orEmpty()
 
@@ -114,7 +147,7 @@ internal fun NovelSection(
             loading = false
             return@LaunchedEffect
         }
-        loading = novels.isEmpty()
+        loading = true
         message = null
         try {
             val found = withContext(Dispatchers.IO) { scanMediaFiles(context, uri, NOVEL_EXTENSIONS) }
@@ -176,10 +209,15 @@ internal fun NovelSection(
             chapterText = chapterCount?.takeIf { it > 0 }?.let { "共 $it 章" },
             author = authorFor(detail),
             onEditAuthor = { updateAuthor(detail, it) },
+            onOpenAuthor = { authorName ->
+                detailUri = null
+                authorSearch = authorName
+            },
             onBack = { detailUri = null },
             onStart = { readingKey = detail.key },
             onAddTag = { updateTags(detail, tagsFor(detail) + it) },
-            onRemoveTag = { updateTags(detail, tagsFor(detail) - it) }
+            onRemoveTag = { updateTags(detail, tagsFor(detail) - it) },
+            onMenu = onMenu
         )
         return
     }
@@ -199,6 +237,9 @@ internal fun NovelSection(
             detailUri = it.uri.toString()
         },
         viewsFor = ::viewsFor,
+        authorFor = ::authorFor,
+        searchRequest = authorSearch,
+        onSearchRequestConsumed = { authorSearch = null },
         woodStyle = true
     )
 }
@@ -212,7 +253,7 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val progressKey = "nline_${item.key}"
 
-    var text by remember(item.key) { mutableStateOf<String?>(null) }
+    var document by remember(item.key) { mutableStateOf<NovelDocument?>(null) }
     var failure by remember(item.key) { mutableStateOf<String?>(null) }
     var attempt by remember(item.key) { mutableIntStateOf(0) }
     var loaded by remember(item.key) { mutableStateOf(false) }
@@ -233,6 +274,9 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
         }
         mutableFloatStateOf(stored.coerceIn(1.2f, 2.6f))
     }
+    var letterSpacing by remember(item.key) {
+        mutableFloatStateOf(prefs.getFloat("novel_letter_spacing", 0f).coerceIn(0f, 6f))
+    }
     var showControls by remember(item.key) { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
@@ -250,14 +294,19 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
 
     LaunchedEffect(item.key, attempt) {
         failure = null
-        text = null
+        document = null
         loaded = false
-        runCatching { withContext(Dispatchers.IO) { loadNovelText(context, item) } }
-            .onSuccess {
-                text = it
-                loaded = true
-            }
-            .onFailure { failure = it.message ?: "未知错误" }
+        try {
+            val rawText = withContext(Dispatchers.IO) { loadNovelText(context, item) }
+            val parsed = withContext(Dispatchers.Default) { parseNovelDocument(rawText) }
+            novelChapterCountCache[item.key] = parsed.chapters.size
+            document = parsed
+            loaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = e.message ?: "未知错误"
+        }
     }
 
     BackHandler { onBack() }
@@ -267,7 +316,7 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
     // 小说阅读页同样全屏沉浸，加载阶段也不显示系统栏。
     ImmersiveSystemBarsEffect(lightIconsAfterExit = false)
 
-    val content = text
+    val content = document
     if (content == null) {
         Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
             if (failure == null) {
@@ -287,18 +336,8 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
         return
     }
 
-    val lines = remember(content) {
-        content.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-    }
-    val chapters = remember(lines) {
-        val regex = Regex(
-            """^(第\s*[0-9一二三四五六七八九十百千万零两]+\s*[章节回卷部篇集]|序章|楔子|番外|尾声|Chapter\s+\d+)""",
-            RegexOption.IGNORE_CASE
-        )
-        lines.mapIndexedNotNull { index, line ->
-            if (line.length <= 40 && regex.containsMatchIn(line)) index to line else null
-        }
-    }
+    val lines = content.lines
+    val chapters = content.chapters
     val chapterLines = remember(chapters) { chapters.map { it.first }.toSet() }
 
     // 搜索结果前面标出「在第几章」：有章节标题就用标题，纯文本文档没有章节则按 40 行一页折算。
@@ -351,6 +390,7 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
                     indented,
                     fontSize = fontSize.sp,
                     lineHeight = (fontSize * lineSpacing).sp,
+                    letterSpacing = letterSpacing.sp,
                     color = Color(0xFF1F1F1F),
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
@@ -655,60 +695,131 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
     }
 
     if (showSettings) {
-        AlertDialog(
-            onDismissRequest = { showSettings = false },
-            title = { Text("阅读设置", fontSize = 20.sp, fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Text("字号", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = {
+        Dialog(onDismissRequest = { showSettings = false }) {
+            Surface(
+                shape = RectangleShape,
+                color = Color.White,
+                tonalElevation = 8.dp
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp)
+                ) {
+                    Text("阅读设置", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(20.dp))
+
+                    NovelSettingStepper(
+                        label = "字号",
+                        value = "${fontSize.toInt()} sp",
+                        minusEnabled = fontSize > 14f,
+                        plusEnabled = fontSize < 30f,
+                        onMinus = {
                             val value = (fontSize - 1f).coerceAtLeast(14f)
                             fontSize = value
                             prefs.edit().putFloat("novel_font_size_v2", value).apply()
-                        }) { Text("A-", fontSize = 18.sp) }
-                        Text(
-                            "${fontSize.toInt()} sp",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        TextButton(onClick = {
+                        },
+                        onPlus = {
                             val value = (fontSize + 1f).coerceAtMost(30f)
                             fontSize = value
                             prefs.edit().putFloat("novel_font_size_v2", value).apply()
-                        }) { Text("A+", fontSize = 18.sp) }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text("行间距", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = {
+                        }
+                    )
+
+                    Spacer(Modifier.height(18.dp))
+                    NovelSettingStepper(
+                        label = "行间距",
+                        value = "%.1f 倍".format(lineSpacing),
+                        minusEnabled = lineSpacing > 1.2f,
+                        plusEnabled = lineSpacing < 2.6f,
+                        onMinus = {
                             val value = (lineSpacing - 0.1f).coerceAtLeast(1.2f)
                             lineSpacing = value
                             prefs.edit().putFloat("novel_line_spacing_v2", value).apply()
-                        }) { Text("-", fontSize = 18.sp) }
-                        Text(
-                            "%.1f 倍".format(lineSpacing),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        TextButton(onClick = {
+                        },
+                        onPlus = {
                             val value = (lineSpacing + 0.1f).coerceAtMost(2.6f)
                             lineSpacing = value
                             prefs.edit().putFloat("novel_line_spacing_v2", value).apply()
-                        }) { Text("+", fontSize = 18.sp) }
-                    }
-                    Spacer(Modifier.height(8.dp))
+                        }
+                    )
+
+                    Spacer(Modifier.height(18.dp))
+                    NovelSettingStepper(
+                        label = "字间距",
+                        value = "%.1f".format(letterSpacing),
+                        minusEnabled = letterSpacing > 0f,
+                        plusEnabled = letterSpacing < 6f,
+                        onMinus = {
+                            val value = (letterSpacing - 0.2f).coerceAtLeast(0f)
+                            letterSpacing = value
+                            prefs.edit().putFloat("novel_letter_spacing", value).apply()
+                        },
+                        onPlus = {
+                            val value = (letterSpacing + 0.2f).coerceAtMost(6f)
+                            letterSpacing = value
+                            prefs.edit().putFloat("novel_letter_spacing", value).apply()
+                        }
+                    )
+
+                    Spacer(Modifier.height(16.dp))
                     Text(
                         "翻页方式：上下滑动",
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(20.dp))
+                    Button(
+                        onClick = { showSettings = false },
+                        shape = RectangleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                    ) {
+                        Text("关闭", fontSize = 18.sp)
+                    }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSettings = false }) { Text("完成", fontSize = 16.sp) }
             }
+        }
+    }
+}
+
+@Composable
+private fun NovelSettingStepper(
+    label: String,
+    value: String,
+    minusEnabled: Boolean,
+    plusEnabled: Boolean,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit
+) {
+    Text(label, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(8.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        OutlinedButton(
+            onClick = onMinus,
+            enabled = minusEnabled,
+            shape = RectangleShape,
+            modifier = Modifier.size(52.dp)
+        ) { Text("−", fontSize = 24.sp) }
+        Text(
+            value,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
+        OutlinedButton(
+            onClick = onPlus,
+            enabled = plusEnabled,
+            shape = RectangleShape,
+            modifier = Modifier.size(52.dp)
+        ) { Text("+", fontSize = 22.sp) }
     }
 }
 
@@ -850,13 +961,11 @@ private fun highlightSnippet(line: String, keyword: String): AnnotatedString {
     }
 }
 
-/** 数一下正文里有多少章节标题（规则与阅读器目录一致）。 */
+/** 数一下正文里有多少章节标题（规则与阅读器目录一致），结果按媒体缓存键复用。 */
 internal suspend fun countNovelChapters(context: android.content.Context, item: MediaItem): Int {
-    val text = loadNovelText(context, item)
-    val regex = Regex(
-        """^(第\s*[0-9一二三四五六七八九十百千万零两]+\s*[章节回卷部篇集]|序章|楔子|番外|尾声|Chapter\s+\d+)""",
-        RegexOption.IGNORE_CASE
-    )
-    return text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-        .count { it.length <= 40 && regex.containsMatchIn(it) }
+    novelChapterCountCache[item.key]?.let { return it }
+    val text = withContext(Dispatchers.IO) { loadNovelText(context, item) }
+    val count = withContext(Dispatchers.Default) { parseNovelDocument(text).chapters.size }
+    novelChapterCountCache[item.key] = count
+    return count
 }

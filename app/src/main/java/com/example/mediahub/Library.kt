@@ -9,22 +9,24 @@ import android.provider.DocumentsContract
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.CRC32
 import java.util.zip.CheckedOutputStream
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import kotlin.concurrent.withLock
 
@@ -96,8 +98,41 @@ internal fun migrateLegacyKeys(prefs: SharedPreferences) {
 
 internal fun progressKey(uri: Uri): String = "progress_${canonicalComicId(uri)}"
 
-/** ZIP 中的一页。entry 不为空时表示还没解压，真正显示时再按需解压到 file。 */
-internal data class ComicPage(val name: String, val file: File, val entry: ZipPage? = null)
+/**
+ * ZIP 中的一页。
+ * - [entry] 不为空时表示还没解压，真正显示时再按需解压到 [file]，缓存的页面文件被清理后也能重建。
+ * - [zipName] 是 ZIP 内的稳定路径，用于生成页表清单，判断缓存是否对应当前来源。
+ */
+internal data class ComicPage(
+    val name: String,
+    val file: File,
+    val entry: ZipPage? = null,
+    val zipName: String = name
+)
+
+/** 页面的数据来源：优先直接随机读原始文件，读不了时使用受预算管理的本地 ZIP 副本。 */
+internal sealed class ComicArchive {
+    data class FromUri(val uri: Uri) : ComicArchive()
+    data class FromFile(val file: File) : ComicArchive()
+}
+
+/**
+ * 一本书的完整页表。
+ * [archive] 为空表示原始来源和本地副本都不可用，此时只能展示已缓存的页，缺页需要重新接入来源。
+ * [complete] 为 true 表示页数来自 ZIP 中央目录或已验证的页表清单，而不是按需缓存里的若干页。
+ */
+internal data class ComicPages(
+    val pages: List<ComicPage>,
+    val archive: ComicArchive?,
+    val complete: Boolean
+)
+
+/** 页表清单：记录来源版本、总页数和稳定页面标识，避免把部分缓存当成整本。 */
+internal data class PageManifest(
+    val sourceKey: String,
+    val names: List<String>,
+    val complete: Boolean
+)
 
 internal fun coverFile(context: Context, comic: Comic): File =
     File(File(cacheRoot(context), "covers"), "${comic.key}.img")
@@ -327,7 +362,7 @@ internal suspend fun probeComic(context: Context, comic: Comic): Int? {
         val pages = runCatching { readZipPages(context, comic) }.getOrNull()
         if (!pages.isNullOrEmpty()) {
             if (cover.length() <= 0L) {
-                runCatching { extractZipPage(context, comic, pages.first(), cover) }
+                runCatching { extractZipPage(context, ComicArchive.FromUri(comic.uri), pages.first(), cover) }
             }
             countFile.writeText(pages.size.toString())
             return@withPermit pages.size
@@ -382,84 +417,131 @@ internal fun cachedPageCount(context: Context, comic: Comic): Int? {
 }
 
 /**
- * 列出全部页面。只读中央目录，不复制 ZIP、不预先解压；
- * 页面在阅读器真正显示时才解压到缓存，打开大文件和多页漫画几乎立即完成。
+ * 载入一本书的完整页表。
+ * 依次尝试：原始文件中央目录 → 本地副本中央目录 → 已验证的页表清单 → 顺序扫描兜底。
+ * 只有中央目录或页表清单成功时才认为页数可信，按需缓存里的若干页永远不会被当成整本。
  */
-internal fun listPages(context: Context, comic: Comic): List<ComicPage> {
+internal fun loadComicPages(context: Context, comic: Comic): ComicPages {
     val dir = pageDir(context, comic)
-    val entries = runCatching { readZipPages(context, comic) }.getOrNull()
-    if (entries != null) {
-        if (entries.isEmpty()) return emptyList()
 
+    val fromUri = runCatching { readZipPages(context, comic) }.getOrNull()
+    if (!fromUri.isNullOrEmpty()) {
         dir.mkdirs()
-        return entries.mapIndexed { index, entry ->
+        val pages = fromUri.mapIndexed { index, entry ->
             val displayName = entry.name.replace('\\', '/').substringAfterLast('/')
-            ComicPage(displayName, pageFile(dir, index, displayName), entry)
+            ComicPage(displayName, pageFile(dir, index, displayName), entry, entry.name)
         }
+        writePageManifest(dir, PageManifest(comic.key, pages.map { it.zipName }, true))
+        return ComicPages(pages, ComicArchive.FromUri(comic.uri), true)
     }
 
-    // 兼容路径失败时，上一次完整发布的页面目录仍可直接使用。
-    cachedExtractedPages(dir).takeIf { it.isNotEmpty() }?.let { return it }
+    // 原文件无法随机读取（部分 SAF 来源）：建立本地副本，用副本的中央目录得到权威页表，只按需解压当前页。
+    val copy = runCatching { ensureZipCopy(context, comic) }.getOrNull()
+    val fromCopy = copy?.let { runCatching { readZipPagesFromFile(it) }.getOrNull() }
+    if (!fromCopy.isNullOrEmpty()) {
+        // 记录副本最近使用时间，供副本预算淘汰时判断冷热。
+        copy?.let { runCatching { it.setLastModified(System.currentTimeMillis()) } }
+        dir.mkdirs()
+        val pages = fromCopy.mapIndexed { index, entry ->
+            val displayName = entry.name.replace('\\', '/').substringAfterLast('/')
+            ComicPage(displayName, pageFile(dir, index, displayName), entry, entry.name)
+        }
+        writePageManifest(dir, PageManifest(comic.key, pages.map { it.zipName }, true))
+        return ComicPages(pages, ComicArchive.FromFile(copy), true)
+    }
+
+    // 来源暂时失效：按已保存的完整页表展示，缺页在阅读器里显示为可重试。
+    readPageManifest(dir, comic.key)?.takeIf { it.complete && it.names.isNotEmpty() }?.let { manifest ->
+        val pages = manifest.names.mapIndexed { index, zipName ->
+            val displayName = zipName.replace('\\', '/').substringAfterLast('/')
+            ComicPage(displayName, pageFile(dir, index, displayName), null, zipName)
+        }
+        return ComicPages(pages, null, true)
+    }
+
     return extractAllPages(context, comic, dir)
 }
 
-private fun cachedExtractedPages(dir: File): List<ComicPage> =
-    dir.listFiles { file -> file.isFile && isImageName(file.name) }
-        ?.sortedBy { naturalKey(it.name) }
-        ?.map { file ->
-            val displayName = file.name.substringAfter('_', file.name)
-            ComicPage(displayName, file, null)
-        }
-        .orEmpty()
-
-/** 中央目录不可用时，退回把整本 ZIP 解压到临时目录；成功后再原子替换正式缓存。 */
-private fun extractAllPages(context: Context, comic: Comic, dir: File): List<ComicPage> {
+/** 中央目录完全无法解析时的兜底：顺序扫描整本解压，成功后才写入完整页表清单。 */
+private fun extractAllPages(context: Context, comic: Comic, dir: File): ComicPages {
     dir.parentFile?.mkdirs()
     val staging = File(dir.parentFile, "${dir.name}.new-${UUID.randomUUID()}")
     if (!staging.mkdirs()) throw IOException("无法创建页面缓存目录")
 
+    val names = mutableListOf<String>()
     try {
-        val archive = ensureZipCopy(context, comic)
-        try {
-            ZipFile(archive).use { zip ->
-                zip.entries().asSequence()
-                    .filter(::isImageEntry)
-                    .sortedBy { naturalKey(it.name) }
-                    .forEachIndexed { index, entry ->
-                        val displayName = entry.name.replace('\\', '/').substringAfterLast('/')
-                        val target = pageFile(staging, index, displayName)
-                        target.parentFile?.mkdirs()
-                        val temp = File(staging, "${target.name}.extract-${UUID.randomUUID()}.tmp")
-                        try {
-                            zip.getInputStream(entry).use { input ->
-                                temp.outputStream().use { output ->
-                                    copyLimited(input, output, MAX_PAGE_BYTES)
-                                }
-                            }
-                            validateExtractedImage(temp)
-                            publishTempFile(temp, target)
-                        } catch (e: Exception) {
-                            temp.delete()
-                            throw e
-                        }
+        val input = context.contentResolver.openInputStream(comic.uri)
+            ?: throw IOException("无法打开所选 ZIP 文件")
+        ZipInputStream(input.buffered()).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (isImageEntry(entry)) {
+                    val displayName = entry.name.replace('\\', '/').substringAfterLast('/')
+                    val target = pageFile(staging, names.size, displayName)
+                    target.parentFile?.mkdirs()
+                    val temp = File(staging, "${target.name}.extract-${UUID.randomUUID()}.tmp")
+                    try {
+                        temp.outputStream().use { output -> copyLimited(zip, output, MAX_PAGE_BYTES) }
+                        validateExtractedImage(temp)
+                        publishTempFile(temp, target)
+                        names += entry.name
+                    } catch (e: Exception) {
+                        temp.delete()
+                        throw e
                     }
+                }
+                entry = zip.nextEntry
             }
-        } finally {
-            // 兼容解压完成后删除临时 ZIP，避免来源文件、ZIP 副本和页面缓存长期同时占用空间。
-            archive.delete()
         }
 
-        val pages = cachedExtractedPages(staging)
-        if (pages.isEmpty()) {
+        if (names.isEmpty()) {
             throw IOException("ZIP 中没有找到支持的图片")
         }
         publishDirectory(staging, dir)
-        return cachedExtractedPages(dir)
+        val pages = names.mapIndexed { index, zipName ->
+            val displayName = zipName.replace('\\', '/').substringAfterLast('/')
+            ComicPage(displayName, pageFile(dir, index, displayName), null, zipName)
+        }
+        writePageManifest(dir, PageManifest(comic.key, names, true))
+        return ComicPages(pages, null, true)
     } catch (e: Exception) {
         staging.deleteRecursively()
         throw e
     }
 }
+
+private const val PAGE_MANIFEST_NAME = "pages.json"
+
+private fun writePageManifest(dir: File, manifest: PageManifest) {
+    runCatching {
+        dir.mkdirs()
+        val json = JSONObject()
+        json.put("source", manifest.sourceKey)
+        json.put("complete", manifest.complete)
+        json.put("names", JSONArray(manifest.names))
+        val temp = File(dir, "$PAGE_MANIFEST_NAME.tmp")
+        temp.writeText(json.toString())
+        val target = File(dir, PAGE_MANIFEST_NAME)
+        if (target.exists() && !target.delete()) throw IOException("无法替换页表清单")
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+    }
+}
+
+private fun readPageManifest(dir: File, sourceKey: String): PageManifest? = runCatching {
+    val file = File(dir, PAGE_MANIFEST_NAME)
+    if (!file.isFile) return null
+    val json = JSONObject(file.readText())
+    if (json.optString("source") != sourceKey) return null
+    val array = json.optJSONArray("names") ?: return null
+    val names = mutableListOf<String>()
+    for (index in 0 until array.length()) {
+        array.optString(index).takeIf { it.isNotBlank() }?.let { names += it }
+    }
+    PageManifest(sourceKey, names, json.optBoolean("complete", false))
+}.getOrNull()
 
 private fun publishDirectory(staging: File, target: File) {
     if (!target.exists()) {
@@ -478,7 +560,11 @@ private fun publishDirectory(staging: File, target: File) {
 
 /** 删除不再属于当前书架的页面/封面缓存，以及所有已经没用的 ZIP 副本。 */
 internal fun pruneCaches(context: Context, keepKeys: Set<String>) {
-    File(cacheRoot(context), "zips").deleteRecursively()
+    // ZIP 副本现在会被按需读取复用，只能清理已不在书架上的书，不能整目录删除。
+    File(cacheRoot(context), "zips").listFiles()?.forEach { entry ->
+        val key = entry.name.substringBefore('.')
+        if (key !in keepKeys) entry.deleteRecursively()
+    }
     listOf("pages", "covers").forEach { sub ->
         val dir = File(cacheRoot(context), sub)
         dir.listFiles()?.forEach { entry ->
@@ -506,6 +592,7 @@ private var lastPageTrimAt = 0L
 internal fun maybeTrimPageCache(
     context: Context,
     keepKey: String?,
+    keepFiles: Set<String> = emptySet(),
     force: Boolean = false,
     minIntervalMs: Long = 10L * 60L * 1000L,
     limitBytes: Long = 1_500L * 1024 * 1024
@@ -515,26 +602,81 @@ internal fun maybeTrimPageCache(
     if (!pageTrimLock.tryLock()) return
     try {
         if (!force && System.currentTimeMillis() - lastPageTrimAt < minIntervalMs) return
-        trimPageCache(context, keepKey, limitBytes)
+        trimPageCache(context, keepKey, keepFiles, limitBytes)
         lastPageTrimAt = System.currentTimeMillis()
     } finally {
         pageTrimLock.unlock()
     }
 }
 
-/** 页面缓存上限：超过后按最近使用时间删除最旧的页面目录（正在读的一本保留）。 */
-internal fun trimPageCache(context: Context, keepKey: String?, limitBytes: Long = 1_500L * 1024 * 1024) {
+/** 自上次清理以来累计写入的页字节数，达到阈值时按写入量触发一次合并清理。 */
+private val pageBytesSinceTrim = AtomicLong(0L)
+private const val PAGE_TRIM_WRITE_TRIGGER = 96L * 1024 * 1024
+
+internal fun notePageCacheWritten(bytes: Long) {
+    if (bytes > 0L) pageBytesSinceTrim.addAndGet(bytes)
+}
+
+/** 写入量超过阈值时返回 true 并清零，由调用方在后台线程执行清理。 */
+internal fun consumePageWriteTrigger(): Boolean {
+    if (pageBytesSinceTrim.get() < PAGE_TRIM_WRITE_TRIGGER) return false
+    pageBytesSinceTrim.set(0L)
+    return true
+}
+
+/** 页面缓存上限：超过后按最近使用时间淘汰，先清其他书，再清当前书里远离阅读位置的冷页。 */
+internal fun trimPageCache(
+    context: Context,
+    keepKey: String?,
+    keepFiles: Set<String> = emptySet(),
+    limitBytes: Long = 1_500L * 1024 * 1024
+) {
     val dir = File(cacheRoot(context), "pages")
-    val dirs = dir.listFiles()?.filter { it.isDirectory } ?: return
-    val sizes = dirs.associateWith { folderSize(it) }
+    val folders = dir.listFiles()?.filter { it.isDirectory } ?: return
+    val sizes = folders.associateWith { folderSize(it) }
     var total = sizes.values.sum()
     if (total <= limitBytes) return
 
-    val candidates = dirs.filter { it.name != keepKey }.sortedBy { it.lastModified() }
-    for (candidate in candidates) {
-        if (total <= limitBytes) break
+    // 先淘汰不在阅读中的旧书（正在读的一本整目录保留）。
+    val others = folders.filter { it.name != keepKey }.sortedBy { it.lastModified() }
+    for (candidate in others) {
+        if (total <= limitBytes) return
         val size = sizes[candidate] ?: continue
         if (candidate.deleteRecursively()) total -= size
+    }
+    if (total <= limitBytes) return
+
+    // 仍在超预算：淘汰当前漫画里很久没看过的页，当前页、邻近页和正在写入的文件受保护。
+    val keepDir = folders.firstOrNull { it.name == keepKey } ?: return
+    val coldPages = keepDir
+        .listFiles { file -> file.isFile && isImageName(file.name) && file.absolutePath !in keepFiles }
+        ?.sortedBy { it.lastModified() }
+        ?: return
+    for (page in coldPages) {
+        if (total <= limitBytes) return
+        val length = page.length()
+        if (page.delete()) total -= length
+    }
+
+    // 页面缓存压到预算内后，再检查本地 ZIP 副本（兼容来源按需读取要用到）。
+    trimZipCache(context, keepKey, limitBytes = ZIP_COPY_BUDGET_BYTES)
+}
+
+/** 本地 ZIP 副本预算：超出后按最近使用时间删除旧副本，正在读的一本受保护。 */
+private const val ZIP_COPY_BUDGET_BYTES = 2L * 1024 * 1024 * 1024
+
+private fun trimZipCache(context: Context, keepKey: String?, limitBytes: Long) {
+    val dir = File(cacheRoot(context), "zips")
+    val files = dir.listFiles()?.filter { it.isFile } ?: return
+    var total = files.sumOf { it.length() }
+    if (total <= limitBytes) return
+    val candidates = files
+        .filter { it.name.substringBefore('.') != keepKey }
+        .sortedBy { it.lastModified() }
+    for (candidate in candidates) {
+        if (total <= limitBytes) return
+        val length = candidate.length()
+        if (candidate.delete()) total -= length
     }
 }
 
@@ -576,7 +718,10 @@ private fun ensureZipCopy(context: Context, comic: Comic): File {
     val stale = !target.isFile ||
         target.length() == 0L ||
         (comic.size > 0L && target.length() != comic.size)
-    if (!stale) return target
+    if (!stale) {
+        runCatching { target.setLastModified(System.currentTimeMillis()) }
+        return target
+    }
 
     val lock = zipCopyLocks[(comic.key.hashCode() and Int.MAX_VALUE) % zipCopyLocks.size]
     lock.withLock {
@@ -654,47 +799,65 @@ private fun pageFile(dir: File, index: Int, displayName: String): File =
  * 几 GB / 几千页的 ZIP 也只需读几十 KB；解析失败时返回 null 交给流式兜底。
  */
 internal fun readZipPages(context: Context, comic: Comic): List<ZipPage>? = runCatching {
-    val descriptor = context.contentResolver.openFileDescriptor(comic.uri, "r") ?: return null
-    ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-        val channel = input.channel
-        val size = channel.size()
-        if (size < 22L) return null
+    withArchiveChannel(context, ComicArchive.FromUri(comic.uri)) { channel -> parseZipChannel(channel) }
+}.getOrNull()
 
-        val tailLength = minOf(size, 66_000L).toInt()
-        val tail = ByteBuffer.allocate(tailLength).order(ByteOrder.LITTLE_ENDIAN)
-        readFully(channel, size - tailLength, tail)
+internal fun readZipPagesFromFile(file: File): List<ZipPage>? = runCatching {
+    RandomAccessFile(file, "r").use { raf -> parseZipChannel(raf.channel) }
+}.getOrNull()
 
-        var eocd = -1
-        for (index in tailLength - 22 downTo 0) {
-            if (tail.getInt(index) == 0x06054b50) {
-                val commentLength = tail.getShort(index + 20).unsigned()
-                if (index + 22 + commentLength <= tailLength) {
-                    eocd = index
-                    break
-                }
+/** 打开可随机读取的通道：原始文件优先，其次使用受缓存预算管理的本地 ZIP 副本。 */
+private inline fun <T> withArchiveChannel(
+    context: Context,
+    archive: ComicArchive,
+    block: (FileChannel) -> T
+): T = when (archive) {
+    is ComicArchive.FromFile -> RandomAccessFile(archive.file, "r").use { raf -> block(raf.channel) }
+    is ComicArchive.FromUri -> {
+        val descriptor = context.contentResolver.openFileDescriptor(archive.uri, "r")
+            ?: throw IllegalStateException("无法打开所选 ZIP 文件")
+        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input -> block(input.channel) }
+    }
+}
+
+private fun parseZipChannel(channel: FileChannel): List<ZipPage>? {
+    val size = channel.size()
+    if (size < 22L) return null
+
+    val tailLength = minOf(size, 66_000L).toInt()
+    val tail = ByteBuffer.allocate(tailLength).order(ByteOrder.LITTLE_ENDIAN)
+    readFully(channel, size - tailLength, tail)
+
+    var eocd = -1
+    for (index in tailLength - 22 downTo 0) {
+        if (tail.getInt(index) == 0x06054b50) {
+            val commentLength = tail.getShort(index + 20).unsigned()
+            if (index + 22 + commentLength <= tailLength) {
+                eocd = index
+                break
             }
         }
-        if (eocd < 0) return null
-
-        var totalEntries = tail.getShort(eocd + 10).unsigned().toLong()
-        var directorySize = tail.getInt(eocd + 12).unsigned()
-        var directoryOffset = tail.getInt(eocd + 16).unsigned()
-
-        if (totalEntries == 0xFFFFL || directorySize == 0xFFFFFFFFL || directoryOffset == 0xFFFFFFFFL) {
-            val zip64 = readZip64End(channel, tail, eocd) ?: return null
-            totalEntries = zip64.first
-            directorySize = zip64.second
-            directoryOffset = zip64.third
-        }
-
-        if (totalEntries <= 0L || directorySize <= 0L || directorySize > MAX_CENTRAL_DIR_BYTES) return null
-        if (directoryOffset < 0L || directoryOffset + directorySize > size) return null
-
-        val directory = ByteBuffer.allocate(directorySize.toInt()).order(ByteOrder.LITTLE_ENDIAN)
-        readFully(channel, directoryOffset, directory)
-        parseCentralDirectory(directory)
     }
-}.getOrNull()
+    if (eocd < 0) return null
+
+    var totalEntries = tail.getShort(eocd + 10).unsigned().toLong()
+    var directorySize = tail.getInt(eocd + 12).unsigned()
+    var directoryOffset = tail.getInt(eocd + 16).unsigned()
+
+    if (totalEntries == 0xFFFFL || directorySize == 0xFFFFFFFFL || directoryOffset == 0xFFFFFFFFL) {
+        val zip64 = readZip64End(channel, tail, eocd) ?: return null
+        totalEntries = zip64.first
+        directorySize = zip64.second
+        directoryOffset = zip64.third
+    }
+
+    if (totalEntries <= 0L || directorySize <= 0L || directorySize > MAX_CENTRAL_DIR_BYTES) return null
+    if (directoryOffset < 0L || directoryOffset + directorySize > size) return null
+
+    val directory = ByteBuffer.allocate(directorySize.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+    readFully(channel, directoryOffset, directory)
+    return parseCentralDirectory(directory)
+}
 
 /** ZIP64：中央目录的位置和大小在 EOCD 记录之前，需要多读两条记录。 */
 private fun readZip64End(channel: FileChannel, tail: ByteBuffer, eocd: Int): Triple<Long, Long, Long>? {
@@ -783,11 +946,18 @@ private fun decodeZipName(bytes: ByteArray, flags: Int): String {
 private val pageExtractLocks = Array(64) { ReentrantLock() }
 
 /**
- * 按需解压 ZIP 中的一页到 target；已存在则直接跳过。
+ * 按需解压 ZIP 中的一页到 target；已存在且未要求强制重取时直接跳过。
+ * [force] 用于重试：先丢弃可能已损坏的旧缓存，再从来源重新解压。
  * 同一目标页通过分段锁合并并发请求，不同页面仍可有限并行提取。
  */
-internal fun extractZipPage(context: Context, comic: Comic, page: ZipPage, target: File) {
-    if (target.isFile && target.length() > 0L) {
+internal fun extractZipPage(
+    context: Context,
+    archive: ComicArchive,
+    page: ZipPage,
+    target: File,
+    force: Boolean = false
+) {
+    if (!force && target.isFile && target.length() > 0L) {
         markPageAccessed(target)
         return
     }
@@ -795,18 +965,17 @@ internal fun extractZipPage(context: Context, comic: Comic, page: ZipPage, targe
     val lockIndex = (target.absolutePath.hashCode() and Int.MAX_VALUE) % pageExtractLocks.size
     pageExtractLocks[lockIndex].withLock {
         // 拿到锁后再次检查，避免正文、预加载和缩略图重复解压同一页。
-        if (target.isFile && target.length() > 0L) return@withLock
+        if (!force && target.isFile && target.length() > 0L) return@withLock
         if (page.encrypted) throw IOException("ZIP 已加密，无法读取页面")
         if (page.uncompressedSize > MAX_PAGE_BYTES || page.compressedSize > MAX_PAGE_BYTES) {
             throw IOException("单页文件过大，已停止解压")
         }
+        if (force && target.isFile && !target.delete()) {
+            throw IOException("无法清理旧的页面缓存")
+        }
 
         target.parentFile?.mkdirs()
-        val descriptor = context.contentResolver.openFileDescriptor(comic.uri, "r")
-            ?: throw IllegalStateException("无法打开所选 ZIP 文件")
-
-        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-            val channel = input.channel
+        withArchiveChannel(context, archive) { channel ->
             val header = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
             readFully(channel, page.offset, header)
             if (header.getInt(0) != 0x04034b50) throw IOException("ZIP 结构异常，无法定位页面")
@@ -837,6 +1006,7 @@ internal fun extractZipPage(context: Context, comic: Comic, page: ZipPage, targe
                 }
                 validateExtractedImage(temp)
                 publishTempFile(temp, target)
+                notePageCacheWritten(target.length())
                 markPageAccessed(target)
             } catch (e: Exception) {
                 // 只清理本次独立临时文件；不能删除其他任务可能已经发布的最终文件。
@@ -844,6 +1014,18 @@ internal fun extractZipPage(context: Context, comic: Comic, page: ZipPage, targe
                 throw e
             }
         }
+    }
+}
+
+/** 校验已有页面缓存是否可用；被截断或解码失败的缓存会被删除，让重试能够重新解压。 */
+internal fun validateCachedPage(file: File): Boolean {
+    if (!(file.isFile && file.length() > 0L)) return false
+    return runCatching {
+        validateExtractedImage(file)
+        true
+    }.getOrElse {
+        file.delete()
+        false
     }
 }
 

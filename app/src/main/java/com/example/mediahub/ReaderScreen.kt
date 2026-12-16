@@ -54,8 +54,38 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-// 页表内存缓存：返回再进或切屏时不用重新读 ZIP 中央目录
-private val pageTableCache = HashMap<String, List<ComicPage>>()
+/**
+ * 页表内存缓存：返回再进或切屏时不用重新读 ZIP 中央目录。
+ * 有容量上限，避免连续打开很多本多页漫画时无限保留；命中后还会确认来源仍可用。
+ */
+private const val PAGE_TABLE_CACHE_LIMIT = 4
+
+/** 原始来源读不到时的提示：页数来自已保存的完整页表，不是按需缓存的若干页。 */
+private const val SOURCE_LOST_NOTICE = "原始文件暂时无法读取，仅显示已缓存的页面；缺失页可重试。"
+
+private val pageTableCache =
+    object : LinkedHashMap<String, ComicPages>(PAGE_TABLE_CACHE_LIMIT, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ComicPages>?): Boolean =
+            size > PAGE_TABLE_CACHE_LIMIT
+    }
+
+private fun cachedPageTable(key: String): ComicPages? =
+    synchronized(pageTableCache) { pageTableCache[key] }
+
+private fun putPageTable(key: String, table: ComicPages) {
+    synchronized(pageTableCache) { pageTableCache[key] = table }
+}
+
+private fun dropPageTable(key: String) {
+    synchronized(pageTableCache) { pageTableCache.remove(key) }
+}
+
+/** 内存页表命中后仍要确认来源可用，避免缓存被清理后一直用一份无法恢复的页表。 */
+private fun pageTableStillUsable(table: ComicPages): Boolean = when (val archive = table.archive) {
+    null -> table.pages.any { it.file.isFile && it.file.length() > 0L }
+    is ComicArchive.FromFile -> archive.file.isFile && archive.file.length() > 0L
+    is ComicArchive.FromUri -> true
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,8 +93,12 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pages by remember(comic.uri) { mutableStateOf<List<ComicPage>>(emptyList()) }
+    // 页面数据来源：原始文件随机读，或受缓存预算管理的本地 ZIP 副本。
+    var archive by remember(comic.uri) { mutableStateOf<ComicArchive?>(null) }
     var loading by remember(comic.uri) { mutableStateOf(true) }
     var failure by remember(comic.uri) { mutableStateOf<String?>(null) }
+    // 来源暂时读不到时用横幅提示，不遮挡已有页面的阅读。
+    var notice by remember(comic.uri) { mutableStateOf<String?>(null) }
     var reloadToken by remember(comic.uri) { mutableStateOf(0) }
     var initialPageApplied by remember(comic.uri) { mutableStateOf(false) }
     // 进入阅读器时直接看正文，不自动弹出缩略图/控制栏。
@@ -162,30 +196,39 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
 
 
     LaunchedEffect(comic.uri, reloadToken) {
-        val cachedPages = pageTableCache[comic.key]
-        if (cachedPages != null && cachedPages.isNotEmpty() && reloadToken == 0) {
+        val cached = if (reloadToken == 0) cachedPageTable(comic.key)?.takeIf { pageTableStillUsable(it) } else null
+        if (cached != null && cached.pages.isNotEmpty()) {
             // 再次进入：直接用内存里的页表，立即可翻页
-            pages = cachedPages
+            pages = cached.pages
+            archive = cached.archive
             loading = false
             failure = null
+            notice = if (cached.archive == null) SOURCE_LOST_NOTICE else null
             initialPageApplied = false
+            if (cached.archive == null) dropPageTable(comic.key)
             return@LaunchedEffect
         }
         loading = true
         failure = null
+        notice = null
         initialPageApplied = false
         pages = emptyList()
+        archive = null
         try {
             val loaded = withContext(Dispatchers.IO) {
-                // 只读 ZIP 中央目录拿到页表，不解压整本漫画。
-                listPages(context, comic)
+                // 只读 ZIP 中央目录（必要时建立本地副本）拿到权威页表，不解压整本漫画。
+                loadComicPages(context, comic)
             }
-            pages = loaded
-            if (loaded.isNotEmpty()) pageTableCache[comic.key] = loaded
+            pages = loaded.pages
+            archive = loaded.archive
+            if (loaded.pages.isNotEmpty()) putPageTable(comic.key, loaded) else dropPageTable(comic.key)
             // 清理页面缓存放到后台，避免打开大漫画时被遍历缓存目录拖慢
             scope.launch(Dispatchers.IO) { runCatching { maybeTrimPageCache(context, comic.key) } }
-            if (loaded.isEmpty()) {
+            if (loaded.pages.isEmpty()) {
                 failure = "ZIP 中没有找到支持的图片（JPG、PNG、WEBP、BMP）。"
+            } else if (loaded.archive == null) {
+                // 页表仍然可信（来自清单），只是暂时读不到来源：正常展示，缺失页单独提示可重试。
+                notice = SOURCE_LOST_NOTICE
             }
         } catch (e: Exception) {
             failure = "无法读取 ZIP：${e.message ?: "文件可能已损坏或受密码保护"}"
@@ -212,6 +255,18 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     LaunchedEffect(pagerState.currentPage, pages.size, initialPageApplied) {
         if (initialPageApplied && pages.isNotEmpty() && pagerState.currentPage <= pages.lastIndex) {
             prefs.edit().putInt(progressKey(comic.uri), pagerState.currentPage).apply()
+        }
+    }
+
+    // 阅读过程中按写入量触发合并清理：保护当前页与邻近页，允许淘汰远离阅读位置的冷页。
+    LaunchedEffect(pagerState.currentPage, pages) {
+        if (pages.isEmpty() || !consumePageWriteTrigger()) return@LaunchedEffect
+        val current = pagerState.currentPage.coerceIn(0, pages.lastIndex)
+        val start = (current - 2).coerceAtLeast(0)
+        val end = (current + 2).coerceAtMost(pages.lastIndex)
+        val keepFiles = pages.subList(start, end + 1).mapTo(HashSet()) { it.file.absolutePath }
+        withContext(Dispatchers.IO) {
+            runCatching { maybeTrimPageCache(context, comic.key, keepFiles, force = true) }
         }
     }
 
@@ -275,7 +330,31 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                     modifier = Modifier.fillMaxSize(),
                     beyondViewportPageCount = 1
                 ) { index ->
-                    ReaderPage(comic, pages[index], scaleMode)
+                    ReaderPage(comic, archive, pages[index], scaleMode)
+                }
+
+                if (notice != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (showControls) 76.dp else 16.dp, start = 16.dp, end = 16.dp)
+                            .background(Color.Black.copy(alpha = 0.72f), RectangleShape)
+                            .padding(start = 12.dp, end = 4.dp)
+                    ) {
+                        Text(
+                            notice.orEmpty(),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        TextButton(onClick = {
+                            notice = null
+                            reloadToken++
+                        }) {
+                            Text("重试", color = Color.White, fontSize = 13.sp)
+                        }
+                    }
                 }
 
                 // 点击层：左侧上一页，右侧下一页；下方/中间点击切换页面控制栏（含缩略图和滑块）。
@@ -375,6 +454,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 ) {
                     BottomPageBar(
                         comic = comic,
+                        archive = archive,
                         pages = pages,
                         currentPage = pagerState.currentPage,
                         onPageSelected = { target ->
@@ -482,6 +562,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
 @Composable
 private fun BottomPageBar(
     comic: Comic,
+    archive: ComicArchive?,
     pages: List<ComicPage>,
     currentPage: Int,
     onPageSelected: (Int) -> Unit
@@ -536,6 +617,7 @@ private fun BottomPageBar(
                 itemsIndexed(pages, key = { index, page -> "${index}_${page.file.absolutePath}" }) { index, page ->
                     PageThumbnail(
                         comic = comic,
+                        archive = archive,
                         page = page,
                         index = index,
                         selected = index == targetPage,
@@ -574,6 +656,7 @@ private fun BottomPageBar(
 @Composable
 private fun PageThumbnail(
     comic: Comic,
+    archive: ComicArchive?,
     page: ComicPage,
     index: Int,
     selected: Boolean,
@@ -594,7 +677,10 @@ private fun PageThumbnail(
                 markPageAccessed(page.file)
                 if (!ready) {
                     val entry = page.entry
-                    if (entry != null) extractZipPage(context, comic, entry, page.file)
+                    val source = archive
+                    if (entry != null && source != null) {
+                        runCatching { extractZipPage(context, source, entry, page.file) }
+                    }
                 }
                 page.file.isFile && page.file.length() > 0L
             }
@@ -662,7 +748,7 @@ private fun PageThumbnail(
 }
 
 @Composable
-private fun ReaderPage(comic: Comic, page: ComicPage, scaleMode: String) {
+private fun ReaderPage(comic: Comic, archive: ComicArchive?, page: ComicPage, scaleMode: String) {
     val context = LocalContext.current
     var ready by remember(page.file.absolutePath) {
         mutableStateOf(page.file.isFile && page.file.length() > 0L)
@@ -674,12 +760,19 @@ private fun ReaderPage(comic: Comic, page: ComicPage, scaleMode: String) {
     LaunchedEffect(page.file.absolutePath, retryToken) {
         failed = false
         errorMessage = null
+        val retrying = retryToken > 0
         val result = try {
             withContext(Dispatchers.IO) {
-                markPageAccessed(page.file)
+                val source = archive
                 val entry = page.entry
-                if (entry != null && (!ready || retryToken > 0)) {
-                    extractZipPage(context, comic, entry, page.file)
+                val existing = page.file.isFile && page.file.length() > 0L
+                // 重试时先确认旧缓存本身没坏：截断或解码失败的缓存会在这里被丢掉，再从来源重新解压。
+                if (existing && retrying) validateCachedPage(page.file)
+                val usable = page.file.isFile && page.file.length() > 0L
+                if (!usable && entry != null && source != null) {
+                    extractZipPage(context, source, entry, page.file, force = retrying)
+                } else if (usable) {
+                    markPageAccessed(page.file)
                 }
                 page.file.isFile && page.file.length() > 0L
             }
@@ -689,7 +782,19 @@ private fun ReaderPage(comic: Comic, page: ComicPage, scaleMode: String) {
             errorMessage = e.message
             false
         }
-        if (result) ready = true else failed = true
+        if (result) {
+            ready = true
+        } else {
+            ready = false
+            failed = true
+            if (errorMessage == null) {
+                errorMessage = when {
+                    page.entry == null -> "这一页还没有缓存，原始文件暂时读不到，恢复来源后可重试。"
+                    archive == null -> "原始文件暂时无法读取，可稍后点重试。"
+                    else -> "这一页无法打开，可点重试重新解压。"
+                }
+            }
+        }
     }
 
     // 漫画页通常不透明，允许 RGB_565 解码可把单页内存占用减半。

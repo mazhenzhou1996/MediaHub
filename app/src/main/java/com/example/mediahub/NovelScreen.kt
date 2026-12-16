@@ -1,5 +1,6 @@
 package com.example.mediahub
 
+import android.content.Context
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,17 +68,70 @@ internal data class NovelDocument(
 
 /** 统一小说分行、清理和章节识别规则，供阅读器与详情页复用。 */
 internal fun parseNovelDocument(text: String): NovelDocument {
-    val lines = text.split('\n')
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-    val chapters = lines.mapIndexedNotNull { index, line ->
-        if (line.length <= 40 && NOVEL_CHAPTER_REGEX.containsMatchIn(line)) {
-            index to line
-        } else {
-            null
+    // 单遍扫描：不再先 split 出全部行、再 map 出一份新列表，避免大文件同时存在多份副本。
+    val lines = ArrayList<String>(text.length / 40 + 16)
+    val chapters = ArrayList<Pair<Int, String>>()
+    var start = 0
+    while (start <= text.length) {
+        val newline = text.indexOf('\n', start)
+        val end = if (newline < 0) text.length else newline
+        val line = text.substring(start, end).trim()
+        if (line.isNotEmpty()) {
+            if (line.length <= 40 && NOVEL_CHAPTER_REGEX.containsMatchIn(line)) {
+                chapters += lines.size to line
+            }
+            lines += line
         }
+        if (newline < 0) break
+        start = newline + 1
     }
     return NovelDocument(lines, chapters)
+}
+
+/** 小说正文短期复用：只保留最近打开的一本，详情页统计章节后进入正文不必重新读取和解析。 */
+private const val NOVEL_DOCUMENT_CACHE_LIMIT = 1
+
+private val novelDocumentCache =
+    object : LinkedHashMap<String, NovelDocument>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NovelDocument>?): Boolean =
+            size > NOVEL_DOCUMENT_CACHE_LIMIT
+    }
+
+private val novelLoading = HashMap<String, CompletableDeferred<NovelDocument>>()
+
+/**
+ * 读取并解析一本书，供详情页和阅读器共用。
+ * 同一本书正在解析时复用同一个任务；解析结果短期保留，避免重复读全文。
+ */
+internal suspend fun loadNovelDocument(context: Context, item: MediaItem): NovelDocument {
+    val key = item.key
+    synchronized(novelDocumentCache) { novelDocumentCache[key] }?.let { return it }
+
+    val deferred = CompletableDeferred<NovelDocument>()
+    val owner = synchronized(novelLoading) {
+        val current = novelLoading[key]
+        if (current != null) {
+            current
+        } else {
+            novelLoading[key] = deferred
+            deferred
+        }
+    }
+    if (owner !== deferred) return owner.await()
+
+    try {
+        val text = withContext(Dispatchers.IO) { loadNovelText(context, item) }
+        val parsed = withContext(Dispatchers.Default) { parseNovelDocument(text) }
+        novelChapterCountCache[key] = parsed.chapters.size
+        synchronized(novelDocumentCache) { novelDocumentCache[key] = parsed }
+        deferred.complete(parsed)
+        return parsed
+    } catch (e: Exception) {
+        deferred.completeExceptionally(e)
+        throw e
+    } finally {
+        synchronized(novelLoading) { novelLoading.remove(key) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -297,9 +352,8 @@ internal fun NovelReaderScreen(item: MediaItem, onBack: () -> Unit) {
         document = null
         loaded = false
         try {
-            val rawText = withContext(Dispatchers.IO) { loadNovelText(context, item) }
-            val parsed = withContext(Dispatchers.Default) { parseNovelDocument(rawText) }
-            novelChapterCountCache[item.key] = parsed.chapters.size
+            // 详情页可能刚统计过章节，这里复用同一份解析结果，不再重复读全文。
+            val parsed = loadNovelDocument(context, item)
             document = parsed
             loaded = true
         } catch (e: CancellationException) {
@@ -964,8 +1018,6 @@ private fun highlightSnippet(line: String, keyword: String): AnnotatedString {
 /** 数一下正文里有多少章节标题（规则与阅读器目录一致），结果按媒体缓存键复用。 */
 internal suspend fun countNovelChapters(context: android.content.Context, item: MediaItem): Int {
     novelChapterCountCache[item.key]?.let { return it }
-    val text = withContext(Dispatchers.IO) { loadNovelText(context, item) }
-    val count = withContext(Dispatchers.Default) { parseNovelDocument(text).chapters.size }
-    novelChapterCountCache[item.key] = count
-    return count
+    // 与阅读器共用同一次解析：同一本书正在解析时不会重复读全文。
+    return loadNovelDocument(context, item).chapters.size
 }

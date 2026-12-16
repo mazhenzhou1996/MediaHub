@@ -12,7 +12,8 @@ MediaHub 是一个面向 Android 平板的本地媒体库应用，把漫画、�
 
 ## 安装
 
-下载地址<https://github.com/mazhenzhou1996/MediaHub/releases>
+- 下载地址<https://github.com/mazhenzhou1996/MediaHub/releases>
+- 下载Assets下面的的APK安装包，安装到安卓系统中。
 
 ## 功能概览
 

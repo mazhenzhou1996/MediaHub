@@ -49,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -124,6 +125,45 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     var coverMessage by remember { mutableStateOf<String?>(null) }
     val savedPage = remember(comic.uri) { prefs.getInt(progressKey(comic.uri), 0) }
     val pagerState = rememberPagerState(initialPage = 0) { pages.size }
+    // 正在翻往的目标页：连续快速点击/滑动时以它为基准计算下一页，
+    // 避免动画还没走完 currentPage 仍是旧值，导致翻页丢失或来回错乱。
+    var pendingTarget by remember(comic.uri) { mutableIntStateOf(-1) }
+    // 当前翻页动画任务：用户重新拖动或再次翻页时先取消上一次，避免两个动画互相抢。
+    var pageAnimJob by remember(comic.uri) { mutableStateOf<Job?>(null) }
+    fun stopPageAnimation() {
+        pageAnimJob?.cancel()
+        pageAnimJob = null
+        pendingTarget = -1
+    }
+    // 松手吸附/点击翻页都用这个：只保留一个翻页动画。
+    fun animateToPage(dest: Int) {
+        if (pages.isEmpty()) return
+        val target = dest.coerceIn(0, pages.lastIndex)
+        pendingTarget = -1
+        pageAnimJob?.cancel()
+        pageAnimJob = scope.launch {
+            try {
+                pagerState.animateScrollToPage(target)
+            } finally {
+                if (pendingTarget == target) pendingTarget = -1
+            }
+        }
+    }
+    fun turnPage(delta: Int) {
+        if (pages.isEmpty() || delta == 0) return
+        val base = if (pendingTarget >= 0) pendingTarget else pagerState.currentPage
+        val dest = (base + delta).coerceIn(0, pages.lastIndex)
+        if (dest == base) return
+        pendingTarget = dest
+        pageAnimJob?.cancel()
+        pageAnimJob = scope.launch {
+            try {
+                pagerState.animateScrollToPage(dest)
+            } finally {
+                if (pendingTarget == dest) pendingTarget = -1
+            }
+        }
+    }
 
     fun applyOrientation(mode: String) {
         val activity = context as? Activity ?: return
@@ -142,9 +182,19 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         }
     }
 
+    // 手势导航下，从屏幕边缘起手的翻页滑动可能被系统当成“返回”（部分机型不认手势排除区域）。
+    // 所以阅读中的返回改为：先呼出控制栏（左上角有“返回”按钮），短时间内（2.5 秒内）再次返回才会真正退出阅读。
+    // 这样连续从边缘滑着翻页也不会被误退出、再随手一点打开别的漫画。
+    var lastBackAt by remember(comic.uri) { mutableLongStateOf(0L) }
     BackHandler {
-        saveProgress()
-        onBack()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (showControls && now - lastBackAt > 2500L) {
+            saveProgress()
+            onBack()
+        } else {
+            lastBackAt = now
+            showControls = true
+        }
     }
 
     // 阅读器是深色界面，把状态栏/导航栏改成黑色、图标切成浅色，返回书架时恢复白色。
@@ -174,6 +224,35 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
             }
             controller?.isAppearanceLightStatusBars = true
             controller?.isAppearanceLightNavigationBars = true
+        }
+    }
+
+    // 阅读页左右滑翻页时，从屏幕边缘起手会被手势导航当成“返回”，把阅读页关掉退回书架/详情页，
+    // 接着一点就打开了别的漫画。这里把手势导航的排除区域设在阅读区域（左右边缘中部一带），
+    // 系统返回键（三键/硬件返回）仍然可用。系统对每条边的排除长度有 200dp 上限。
+    val readerDensity = LocalDensity.current
+    DisposableEffect(view, comic.uri) {
+        val bandPx = with(readerDensity) { 200.dp.toPx() }.toInt()
+        val applyExclusion: () -> Unit = {
+            if (android.os.Build.VERSION.SDK_INT >= 29 && view.width > 0 && view.height > 0) {
+                val h = view.height
+                val band = bandPx.coerceIn(1, h)
+                val top = (h - band) / 2
+                view.setSystemGestureExclusionRects(
+                    listOf(android.graphics.Rect(0, top, view.width, top + band))
+                )
+            }
+        }
+        applyExclusion()
+        val listener = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyExclusion()
+        }
+        view.addOnLayoutChangeListener(listener)
+        onDispose {
+            view.removeOnLayoutChangeListener(listener)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                view.setSystemGestureExclusionRects(emptyList())
+            }
         }
     }
 
@@ -213,6 +292,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         failure = null
         notice = null
         initialPageApplied = false
+        pendingTarget = -1
         pages = emptyList()
         archive = null
         try {
@@ -241,6 +321,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     // 页面加载完成后再跳到上次阅读位置，避免页码越界。
     LaunchedEffect(pages) {
         if (pages.isNotEmpty() && !initialPageApplied) {
+            pendingTarget = -1
             val target = savedPage.coerceIn(0, pages.lastIndex)
             if (target > 0) {
                 // 等 Pager 的 pageCount 更新后再跳转，避免旋转/重建时越界闪退
@@ -287,71 +368,89 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     } else {
         0f
     }
-    // 内容被旋转（90° 或翻转 180°）后，Pager 自己的手势轴与手指方向不一致，
-    // 而且手势坐标也随内容旋转；这时按屏幕物理方向自行识别左右滑翻页。
+    // 内容被旋转（90°/180°）后，屏幕方向和阅读画面方向不一致，翻页方向统一在这里按阅读画面换算。
     val effectiveRotation = baseRotation + if (flip180) 180f else 0f
-    val useCustomSwipe = effectiveRotation != 0f
+    // 手势块常驻，用 rememberUpdatedState 读取最新的控制栏状态，避免闭包里拿到旧值。
+    val showControlsState = rememberUpdatedState(showControls)
 
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .then(
-                if (useCustomSwipe) {
-                    Modifier.pointerInput(pages.size, useCustomSwipe, effectiveRotation) {
-                        val rad = Math.toRadians(effectiveRotation.toDouble())
-                        // 阅读画面里的“向左滑”（下一页）在物理屏幕上的方向。
-                        val nextX = -kotlin.math.cos(rad).toFloat()
-                        val nextY = -kotlin.math.sin(rad).toFloat()
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            // 换算到阅读画面坐标，控制栏展开时底部区域留给缩略图和进度条。
-                            val contentW = if (rotateReaderContent) size.height.toFloat() else size.width.toFloat()
-                            val contentH = if (rotateReaderContent) size.width.toFloat() else size.height.toFloat()
-                            val rx = down.position.x - size.width / 2f
-                            val ry = down.position.y - size.height / 2f
-                            val cosT = kotlin.math.cos(rad).toFloat()
-                            val sinT = kotlin.math.sin(rad).toFloat()
-                            val localY = contentH / 2f + (-rx * sinT + ry * cosT)
-                            val inControlBar = showControls && localY > contentH * 0.72f
-                            var totalDx = 0f
-                            var totalDy = 0f
-                            var swiping = false
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                totalDx += change.position.x - change.previousPosition.x
-                                totalDy += change.position.y - change.previousPosition.y
-                                val along = totalDx * nextX + totalDy * nextY
-                                val across = -totalDx * nextY + totalDy * nextX
-                                if (!swiping && !inControlBar &&
-                                    abs(along) > viewConfiguration.touchSlop &&
-                                    abs(along) > abs(across) * 1.2f
-                                ) {
-                                    swiping = true
-                                }
-                                if (swiping) change.consume()
-                                if (!change.pressed) break
-                            }
-                            val along = totalDx * nextX + totalDy * nextY
-                            val minDist = minOf(size.width, size.height) * 0.08f
-                            if (swiping && abs(along) > minDist && pages.size > 1) {
-                                val current = pagerState.currentPage
-                                val target = if (along > 0) {
-                                    (current + 1).coerceAtMost(pages.lastIndex)
-                                } else {
-                                    (current - 1).coerceAtLeast(0)
-                                }
-                                if (target != current) {
-                                    scope.launch { pagerState.animateScrollToPage(target) }
-                                }
-                            }
+            // 阅读页的横向滑动翻页统一在这里处理（Pager 自带的滚动关闭）：
+            // 手指拖动时页面跟着走，松手吸附到目标页；旋转/翻转时按阅读画面方向换算滑动方向。
+            // 这样只有一套手势处理，不会和 Pager 自己的手势互相取消动画、造成跳页或漏页。
+            .pointerInput(pages.size, effectiveRotation, rotateReaderContent) {
+                val rad = Math.toRadians(effectiveRotation.toDouble())
+                // 阅读画面里的“向左滑”（下一页）在物理屏幕上的方向。
+                val nextX = -kotlin.math.cos(rad).toFloat()
+                val nextY = -kotlin.math.sin(rad).toFloat()
+                val cosT = kotlin.math.cos(rad).toFloat()
+                val sinT = kotlin.math.sin(rad).toFloat()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // 换算到阅读画面坐标，控制栏展开时底部区域留给缩略图和进度条。
+                    val contentH = if (rotateReaderContent) size.width.toFloat() else size.height.toFloat()
+                    val rx = down.position.x - size.width / 2f
+                    val ry = down.position.y - size.height / 2f
+                    val localY = contentH / 2f + (-rx * sinT + ry * cosT)
+                    val inControlBar = showControlsState.value && localY > contentH * 0.72f
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var dragging = false
+                    var startPage = pagerState.currentPage
+                    var appliedAlong = 0f
+                    val startedAtX = down.position.x
+                    val startedAtY = down.position.y
+                    var upX = startedAtX
+                    var upY = startedAtY
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        // 滑块、缩略图等子控件已接管这次触摸，这里不再处理。
+                        if (change.isConsumed) break
+                        upX = change.position.x
+                        upY = change.position.y
+                        val dx = change.position.x - change.previousPosition.x
+                        val dy = change.position.y - change.previousPosition.y
+                        totalDx += dx
+                        totalDy += dy
+                        val along = totalDx * nextX + totalDy * nextY
+                        val across = -totalDx * nextY + totalDy * nextX
+                        if (!dragging && !inControlBar && pages.size > 1 &&
+                            abs(along) > viewConfiguration.touchSlop &&
+                            abs(along) > abs(across) * 1.2f
+                        ) {
+                            dragging = true
+                            stopPageAnimation()
+                            startPage = pagerState.currentPage
+                            // 起拖前累计的那一小段先吃掉，避免手一滑就猛跳一截。
+                            appliedAlong = along
                         }
+                        if (dragging) {
+                            if (change.pressed) {
+                                pagerState.dispatchRawDelta(along - appliedAlong)
+                                appliedAlong = along
+                            }
+                            change.consume()
+                        }
+                        if (!change.pressed) break
                     }
-                } else {
-                    Modifier
+                    if (dragging) {
+                        // 起止位置差（不是逐帧累加）判断滑动方向，避免抖动方向误判。
+                        val netDx = upX - startedAtX
+                        val netDy = upY - startedAtY
+                        val netAlong = netDx * nextX + netDy * nextY
+                        val minDist = minOf(size.width, size.height) * 0.08f
+                        val target = if (abs(netAlong) >= minDist) {
+                            (startPage + if (netAlong > 0) 1 else -1).coerceIn(0, pages.lastIndex)
+                        } else {
+                            startPage.coerceIn(0, pages.lastIndex)
+                        }
+                        animateToPage(target)
+                    }
                 }
-            )
+            }
     ) {
         val readerBoxModifier = if (rotateReaderContent) {
             Modifier
@@ -387,7 +486,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
             }
             pages.isNotEmpty() -> {
                 // 点击层包在 Pager 外层：点击由这里处理（左侧上一页、右侧下一页、下方呼出控制栏），
-                // 拖动则直接交给里面的 Pager，手指跟着页面走。以前把点击层放在 Pager 上层会拦截拖动事件。
+                // 横向拖动翻页由最外层的统一手势处理，Pager 本身不接收手势（userScrollEnabled=false）。
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -396,13 +495,14 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 var moved = false
                                 var upPos = down.position
+                                val moveSlop = viewConfiguration.touchSlop
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull() ?: break
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                     upPos = change.position
                                     val dx = upPos.x - down.position.x
                                     val dy = upPos.y - down.position.y
-                                    if (dx * dx + dy * dy > 64f * 64f) moved = true
+                                    if (dx * dx + dy * dy > moveSlop * moveSlop) moved = true
                                     if (!change.pressed) {
                                         if (!moved) {
                                             val w = size.width.toFloat().coerceAtLeast(1f)
@@ -414,19 +514,8 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                             } else {
                                                 when {
                                                     yRatio > 0.75f -> showControls = true
-                                                    xRatio < 0.33f -> {
-                                                        val prev = (pagerState.currentPage - 1).coerceAtLeast(0)
-                                                        if (prev != pagerState.currentPage) scope.launch { pagerState.animateScrollToPage(prev) }
-                                                    }
-                                                    xRatio > 0.67f -> {
-                                                        if (pages.isNotEmpty()) {
-                                                            val next = (pagerState.currentPage + 1)
-                                                                .coerceAtMost(pages.lastIndex)
-                                                            if (next != pagerState.currentPage) {
-                                                                scope.launch { pagerState.animateScrollToPage(next) }
-                                                            }
-                                                        }
-                                                    }
+                                                    xRatio < 0.33f -> turnPage(-1)
+                                                    xRatio > 0.67f -> turnPage(1)
                                                     else -> showSettings = true
                                                 }
                                             }
@@ -441,8 +530,9 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                         state = pagerState,
                         modifier = Modifier.fillMaxSize(),
                         beyondViewportPageCount = 1,
-                        // 内容被旋转或翻转时手势轴对不上，交给外层的物理方向滑动处理。
-                        userScrollEnabled = !useCustomSwipe
+                        // 拖动和点击翻页都由外层统一手势处理，Pager 自己不再接管触摸，
+                        // 否则 Pager 的手势会取消我们发起的翻页动画，快速翻页时丢页或错位。
+                        userScrollEnabled = false
                     ) { index ->
                         ReaderPage(comic, archive, pages[index], scaleMode)
                     }
@@ -521,6 +611,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                         currentPage = pagerState.currentPage,
                         onPageSelected = { target ->
                             if (pages.isNotEmpty()) {
+                                stopPageAnimation()
                                 scope.launch {
                                     pagerState.scrollToPage(target.coerceIn(0, pages.lastIndex))
                                 }

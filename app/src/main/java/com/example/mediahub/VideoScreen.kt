@@ -617,9 +617,12 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                                 change.consume()
                                 when (mode) {
                                     "seek" -> {
-                                        // 整屏宽 ≈ 90 秒，左滑后退、右滑前进。
+                                        // 整屏宽对应的快进跨度：短视频约 2 分钟，长视频按 1/6 时长递增，
+                                        // 上限 10 分钟。整屏宽不再只对应 90 秒，长片滑一次不会只走十几秒。
+                                        val seekSpan = (durationMs * 0.16f)
+                                            .coerceIn(120_000f, 600_000f)
                                         val delta =
-                                            dx / size.width.toFloat() * 90_000f
+                                            dx / size.width.toFloat() * seekSpan
                                         seekPreviewMs = (startPosition + delta.toInt())
                                             .coerceIn(0, durationMs.coerceAtLeast(0))
                                     }
@@ -809,7 +812,9 @@ internal fun VideoPlayerScreen(item: MediaItem, onBack: () -> Unit) {
                                 sliding = false
                             },
                             modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                            color = Color.White
+                            color = Color.White,
+                            // 进度条滑块加大，长片上更容易一次拖到目标位置。
+                            thumbSize = 30.dp
                         )
                         Text(
                             formatDuration(durationMs.toLong()),

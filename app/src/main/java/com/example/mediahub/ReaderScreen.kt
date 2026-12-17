@@ -52,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -275,29 +276,89 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     val targetIsPortrait = orientationMode == "portrait"
     val rotateReaderContent = windowIsPortrait != targetIsPortrait
     val flip180 = if (targetIsPortrait) flipPortrait else flipLandscape
+    val baseRotation = if (rotateReaderContent) {
+        val windowRotation = view.display?.rotation ?: android.view.Surface.ROTATION_0
+        if (targetIsPortrait) {
+            // 设备旋转到左侧横屏时，竖屏内容应逆时针转90°，保证竖过来看是正的。
+            if (windowRotation == android.view.Surface.ROTATION_270) 90f else -90f
+        } else {
+            if (windowRotation == android.view.Surface.ROTATION_90) -90f else 90f
+        }
+    } else {
+        0f
+    }
+    // 内容被旋转（90° 或翻转 180°）后，Pager 自己的手势轴与手指方向不一致，
+    // 而且手势坐标也随内容旋转；这时按屏幕物理方向自行识别左右滑翻页。
+    val effectiveRotation = baseRotation + if (flip180) 180f else 0f
+    val useCustomSwipe = effectiveRotation != 0f
 
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(
+                if (useCustomSwipe) {
+                    Modifier.pointerInput(pages.size, useCustomSwipe, effectiveRotation) {
+                        val rad = Math.toRadians(effectiveRotation.toDouble())
+                        // 阅读画面里的“向左滑”（下一页）在物理屏幕上的方向。
+                        val nextX = -kotlin.math.cos(rad).toFloat()
+                        val nextY = -kotlin.math.sin(rad).toFloat()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // 换算到阅读画面坐标，控制栏展开时底部区域留给缩略图和进度条。
+                            val contentW = if (rotateReaderContent) size.height.toFloat() else size.width.toFloat()
+                            val contentH = if (rotateReaderContent) size.width.toFloat() else size.height.toFloat()
+                            val rx = down.position.x - size.width / 2f
+                            val ry = down.position.y - size.height / 2f
+                            val cosT = kotlin.math.cos(rad).toFloat()
+                            val sinT = kotlin.math.sin(rad).toFloat()
+                            val localY = contentH / 2f + (-rx * sinT + ry * cosT)
+                            val inControlBar = showControls && localY > contentH * 0.72f
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var swiping = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                totalDx += change.position.x - change.previousPosition.x
+                                totalDy += change.position.y - change.previousPosition.y
+                                val along = totalDx * nextX + totalDy * nextY
+                                val across = -totalDx * nextY + totalDy * nextX
+                                if (!swiping && !inControlBar &&
+                                    abs(along) > viewConfiguration.touchSlop &&
+                                    abs(along) > abs(across) * 1.2f
+                                ) {
+                                    swiping = true
+                                }
+                                if (swiping) change.consume()
+                                if (!change.pressed) break
+                            }
+                            val along = totalDx * nextX + totalDy * nextY
+                            val minDist = minOf(size.width, size.height) * 0.08f
+                            if (swiping && abs(along) > minDist && pages.size > 1) {
+                                val current = pagerState.currentPage
+                                val target = if (along > 0) {
+                                    (current + 1).coerceAtMost(pages.lastIndex)
+                                } else {
+                                    (current - 1).coerceAtLeast(0)
+                                }
+                                if (target != current) {
+                                    scope.launch { pagerState.animateScrollToPage(target) }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
     ) {
-        val baseRotation = if (rotateReaderContent) {
-            val windowRotation = view.display?.rotation ?: android.view.Surface.ROTATION_0
-            if (targetIsPortrait) {
-                // 设备旋转到左侧横屏时，竖屏内容应逆时针转90°，保证竖过来看是正的。
-                if (windowRotation == android.view.Surface.ROTATION_270) 90f else -90f
-            } else {
-                if (windowRotation == android.view.Surface.ROTATION_90) -90f else 90f
-            }
-        } else {
-            0f
-        }
         val readerBoxModifier = if (rotateReaderContent) {
             Modifier
                 .requiredWidth(maxHeight)
                 .requiredHeight(maxWidth)
                 .graphicsLayer {
-                    rotationZ = baseRotation + if (flip180) 180f else 0f
+                    rotationZ = effectiveRotation
                 }
         } else if (flip180) {
             Modifier
@@ -325,41 +386,8 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 }
             }
             pages.isNotEmpty() -> {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 1
-                ) { index ->
-                    ReaderPage(comic, archive, pages[index], scaleMode)
-                }
-
-                if (notice != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = if (showControls) 76.dp else 16.dp, start = 16.dp, end = 16.dp)
-                            .background(Color.Black.copy(alpha = 0.72f), RectangleShape)
-                            .padding(start = 12.dp, end = 4.dp)
-                    ) {
-                        Text(
-                            notice.orEmpty(),
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        TextButton(onClick = {
-                            notice = null
-                            reloadToken++
-                        }) {
-                            Text("重试", color = Color.White, fontSize = 13.sp)
-                        }
-                    }
-                }
-
-                // 点击层：左侧上一页，右侧下一页；下方/中间点击切换页面控制栏（含缩略图和滑块）。
-                // 不消费按下事件，避免挡住左右滑动翻页。
-                // 控制栏已显示时，点击缩略图/滑块以外的页面区域会关闭控制栏。
+                // 点击层包在 Pager 外层：点击由这里处理（左侧上一页、右侧下一页、下方呼出控制栏），
+                // 拖动则直接交给里面的 Pager，手指跟着页面走。以前把点击层放在 Pager 上层会拦截拖动事件。
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -408,7 +436,41 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                                 }
                             }
                         }
-                )
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        beyondViewportPageCount = 1,
+                        // 内容被旋转或翻转时手势轴对不上，交给外层的物理方向滑动处理。
+                        userScrollEnabled = !useCustomSwipe
+                    ) { index ->
+                        ReaderPage(comic, archive, pages[index], scaleMode)
+                    }
+                }
+
+                if (notice != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (showControls) 76.dp else 16.dp, start = 16.dp, end = 16.dp)
+                            .background(Color.Black.copy(alpha = 0.72f), RectangleShape)
+                            .padding(start = 12.dp, end = 4.dp)
+                    ) {
+                        Text(
+                            notice.orEmpty(),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        TextButton(onClick = {
+                            notice = null
+                            reloadToken++
+                        }) {
+                            Text("重试", color = Color.White, fontSize = 13.sp)
+                        }
+                    }
+                }
 
                 AnimatedVisibility(
                     visible = showControls,

@@ -370,7 +370,8 @@ internal fun ThinSlider(
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .height(thumbSize + 12.dp)
+            // 触摸区域至少 48dp 高，滑块视觉尺寸不变，但更容易按住后连续拖动。
+            .height((thumbSize + 12.dp).coerceAtLeast(48.dp))
             .padding(horizontal = horizontalInset)
     ) {
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)

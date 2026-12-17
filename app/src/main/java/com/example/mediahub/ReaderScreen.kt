@@ -182,19 +182,15 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         }
     }
 
-    // 手势导航下，从屏幕边缘起手的翻页滑动可能被系统当成“返回”（部分机型不认手势排除区域）。
-    // 所以阅读中的返回改为：先呼出控制栏（左上角有“返回”按钮），短时间内（2.5 秒内）再次返回才会真正退出阅读。
-    // 这样连续从边缘滑着翻页也不会被误退出、再随手一点打开别的漫画。
+    // 返回键和返回手势都直接退出阅读页，并保存阅读位置：一次返回就退，不做二次确认。
+    // 只忽略同一次手势被系统重复投递的返回（300 毫秒内），避免一下连退两级。
     var lastBackAt by remember(comic.uri) { mutableLongStateOf(0L) }
     BackHandler {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (showControls && now - lastBackAt > 2500L) {
-            saveProgress()
-            onBack()
-        } else {
-            lastBackAt = now
-            showControls = true
-        }
+        if (now - lastBackAt < 300L) return@BackHandler
+        lastBackAt = now
+        saveProgress()
+        onBack()
     }
 
     // 阅读器是深色界面，把状态栏/导航栏改成黑色、图标切成浅色，返回书架时恢复白色。

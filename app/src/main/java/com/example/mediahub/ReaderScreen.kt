@@ -44,6 +44,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -130,9 +131,19 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     var pendingTarget by remember(comic.uri) { mutableIntStateOf(-1) }
     // 当前翻页动画任务：用户重新拖动或再次翻页时先取消上一次，避免两个动画互相抢。
     var pageAnimJob by remember(comic.uri) { mutableStateOf<Job?>(null) }
+    // 拖动时的整页位移（px）。拖动只改图层平移、不驱动 Pager 滚动，
+    // 这样手指移动只触发绘制、不触发排版和重组，翻页跟手、不掉帧。
+    var dragOffset by remember(comic.uri) { mutableFloatStateOf(0f) }
+    var dragAnimJob by remember(comic.uri) { mutableStateOf<Job?>(null) }
+    fun stopDragAnimation() {
+        dragAnimJob?.cancel()
+        dragAnimJob = null
+        dragOffset = 0f
+    }
     fun stopPageAnimation() {
         pageAnimJob?.cancel()
         pageAnimJob = null
+        stopDragAnimation()
         pendingTarget = -1
     }
     // 松手吸附/点击翻页都用这个：只保留一个翻页动画。
@@ -141,6 +152,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         val target = dest.coerceIn(0, pages.lastIndex)
         pendingTarget = -1
         pageAnimJob?.cancel()
+        stopDragAnimation()
         pageAnimJob = scope.launch {
             try {
                 pagerState.animateScrollToPage(target)
@@ -156,6 +168,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         if (dest == base) return
         pendingTarget = dest
         pageAnimJob?.cancel()
+        stopDragAnimation()
         pageAnimJob = scope.launch {
             try {
                 pagerState.animateScrollToPage(dest)
@@ -336,6 +349,32 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         }
     }
 
+    // 提前把后面几页解出来并解码进内存缓存：翻页时直接出图，不会先卡一下再显示。
+    val decodeWidthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
+    val decodeHeightPx = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.roundToPx() }
+    LaunchedEffect(pagerState.currentPage, pages.size, archive, decodeWidthPx, decodeHeightPx) {
+        val source = archive ?: return@LaunchedEffect
+        if (pages.isEmpty() || decodeWidthPx <= 0 || decodeHeightPx <= 0) return@LaunchedEffect
+        val current = pagerState.currentPage.coerceIn(0, pages.lastIndex)
+        for (offset in intArrayOf(1, 2, -1)) {
+            val page = pages.getOrNull(current + offset) ?: continue
+            val entry = page.entry
+            // 没有缓存文件时先从压缩包里解出来，再预热解码。
+            if ((!page.file.isFile || page.file.length() == 0L) && entry != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { extractZipPage(context, source, entry, page.file) }
+                }
+            }
+            if (!page.file.isFile || page.file.length() == 0L) continue
+            val warm = ImageRequest.Builder(context)
+                .data(page.file)
+                .size(decodeWidthPx, decodeHeightPx)
+                .allowRgb565(true)
+                .build()
+            context.imageLoader.enqueue(warm)
+        }
+    }
+
     // 阅读过程中按写入量触发合并清理：保护当前页与邻近页，允许淘汰远离阅读位置的冷页。
     LaunchedEffect(pagerState.currentPage, pages) {
         if (pages.isEmpty() || !consumePageWriteTrigger()) return@LaunchedEffect
@@ -385,7 +424,8 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 val sinT = kotlin.math.sin(rad).toFloat()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    // 换算到阅读画面坐标，控制栏展开时底部区域留给缩略图和进度条。
+                    // 换到阅读画面坐标：横屏/竖屏、旋转 180° 都按阅读画面的方向算滑动。
+                    val pageWidth = if (rotateReaderContent) size.height.toFloat() else size.width.toFloat()
                     val contentH = if (rotateReaderContent) size.width.toFloat() else size.height.toFloat()
                     val rx = down.position.x - size.width / 2f
                     val ry = down.position.y - size.height / 2f
@@ -395,7 +435,6 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                     var totalDy = 0f
                     var dragging = false
                     var startPage = pagerState.currentPage
-                    var appliedAlong = 0f
                     val startedAtX = down.position.x
                     val startedAtY = down.position.y
                     var upX = startedAtX
@@ -407,10 +446,8 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                         if (change.isConsumed) break
                         upX = change.position.x
                         upY = change.position.y
-                        val dx = change.position.x - change.previousPosition.x
-                        val dy = change.position.y - change.previousPosition.y
-                        totalDx += dx
-                        totalDy += dy
+                        totalDx += change.position.x - change.previousPosition.x
+                        totalDy += change.position.y - change.previousPosition.y
                         val along = totalDx * nextX + totalDy * nextY
                         val across = -totalDx * nextY + totalDy * nextX
                         if (!dragging && !inControlBar && pages.size > 1 &&
@@ -420,30 +457,61 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                             dragging = true
                             stopPageAnimation()
                             startPage = pagerState.currentPage
-                            // 起拖前累计的那一小段先吃掉，避免手一滑就猛跳一截。
-                            appliedAlong = along
                         }
                         if (dragging) {
                             if (change.pressed) {
-                                pagerState.dispatchRawDelta(along - appliedAlong)
-                                appliedAlong = along
+                                // 页面跟着手指走：只改图层平移，不重新排版。
+                                // 到第一页/最后一页时加阻尼，拖不远。
+                                val overStart = along > 0f && startPage <= 0
+                                val overEnd = along < 0f && startPage >= pages.lastIndex
+                                dragOffset = if (overStart || overEnd) {
+                                    (along * 0.35f).coerceIn(-pageWidth, pageWidth)
+                                } else {
+                                    along.coerceIn(-pageWidth * 1.05f, pageWidth * 1.05f)
+                                }
                             }
                             change.consume()
                         }
                         if (!change.pressed) break
                     }
                     if (dragging) {
-                        // 起止位置差（不是逐帧累加）判断滑动方向，避免抖动方向误判。
+                        // 用起止位置差（不是逐帧累加）判断方向，避免抖动导致方向误判。
                         val netDx = upX - startedAtX
                         val netDy = upY - startedAtY
                         val netAlong = netDx * nextX + netDy * nextY
                         val minDist = minOf(size.width, size.height) * 0.08f
-                        val target = if (abs(netAlong) >= minDist) {
+                        val dest = if (abs(netAlong) >= minDist) {
                             (startPage + if (netAlong > 0) 1 else -1).coerceIn(0, pages.lastIndex)
                         } else {
                             startPage.coerceIn(0, pages.lastIndex)
                         }
-                        animateToPage(target)
+                        // 松手后把这半页的位移补完，再切到目标页。
+                        val endOffset = when {
+                            dest == startPage -> 0f
+                            dest > startPage -> -pageWidth
+                            else -> pageWidth
+                        }
+                        dragAnimJob?.cancel()
+                        pendingTarget = dest
+                        dragAnimJob = scope.launch {
+                            try {
+                                if (dragOffset != endOffset) {
+                                    androidx.compose.animation.core.animate(
+                                        initialValue = dragOffset,
+                                        targetValue = endOffset,
+                                        animationSpec = androidx.compose.animation.core.tween(
+                                            durationMillis = 180,
+                                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                                        )
+                                    ) { value, _ -> dragOffset = value }
+                                }
+                                if (dest != startPage) pagerState.scrollToPage(dest)
+                            } finally {
+                                dragOffset = 0f
+                                dragAnimJob = null
+                                if (pendingTarget == dest) pendingTarget = -1
+                            }
+                        }
                     }
                 }
             }
@@ -524,13 +592,25 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 ) {
                     HorizontalPager(
                         state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
-                        beyondViewportPageCount = 1,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            // 拖动位移只作用在图层上，翻页更跟手；位移在页面坐标系里，旋转后方向自然正确。
+                            .graphicsLayer {
+                                translationX = dragOffset
+                            },
+                        beyondViewportPageCount = 2,
                         // 拖动和点击翻页都由外层统一手势处理，Pager 自己不再接管触摸，
                         // 否则 Pager 的手势会取消我们发起的翻页动画，快速翻页时丢页或错位。
                         userScrollEnabled = false
                     ) { index ->
-                        ReaderPage(comic, archive, pages[index], scaleMode)
+                        ReaderPage(
+                            comic = comic,
+                            archive = archive,
+                            page = pages[index],
+                            scaleMode = scaleMode,
+                            targetWidth = decodeWidthPx,
+                            targetHeight = decodeHeightPx
+                        )
                     }
                 }
 
@@ -897,7 +977,14 @@ private fun PageThumbnail(
 }
 
 @Composable
-private fun ReaderPage(comic: Comic, archive: ComicArchive?, page: ComicPage, scaleMode: String) {
+private fun ReaderPage(
+    comic: Comic,
+    archive: ComicArchive?,
+    page: ComicPage,
+    scaleMode: String,
+    targetWidth: Int,
+    targetHeight: Int
+) {
     val context = LocalContext.current
     var ready by remember(page.file.absolutePath) {
         mutableStateOf(page.file.isFile && page.file.length() > 0L)
@@ -947,9 +1034,11 @@ private fun ReaderPage(comic: Comic, archive: ComicArchive?, page: ComicPage, sc
     }
 
     // 漫画页通常不透明，允许 RGB_565 解码可把单页内存占用减半。
-    val request = remember(page.file.absolutePath, ready, retryToken) {
+    // 显式指定解码尺寸，和预取请求保持一致，预解码过的页翻页时能直接命中内存缓存。
+    val request = remember(page.file.absolutePath, ready, retryToken, targetWidth, targetHeight) {
         ImageRequest.Builder(context)
             .data(page.file)
+            .size(targetWidth, targetHeight)
             .allowRgb565(true)
             .build()
     }

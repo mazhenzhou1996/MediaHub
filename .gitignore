@@ -27,3 +27,4 @@ emu-win.log
 
 *.apk
 *.zip
+*.idsig

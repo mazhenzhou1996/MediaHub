@@ -160,14 +160,8 @@ internal fun ComicDetailScreen(
                 ),
                 title = { Text("漫画详情", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onMenu) {
-                            Icon(Icons.Default.Menu, contentDescription = "主菜单")
-                        }
-                        TextButton(
-                            onClick = onBack,
-                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
-                        ) { Text("返回") }
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Default.Menu, contentDescription = "主菜单")
                     }
                 }
             )

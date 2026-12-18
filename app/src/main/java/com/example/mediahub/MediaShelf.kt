@@ -796,18 +796,8 @@ internal fun MediaDetailScreen(
                 },
                 title = { Text("${kind.title}详情", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onMenu) {
-                            Icon(Icons.Default.Menu, contentDescription = "主菜单")
-                        }
-                        TextButton(
-                            onClick = onBack,
-                            colors = if (woodDetailStyle) {
-                                ButtonDefaults.textButtonColors(contentColor = Color.White)
-                            } else {
-                                ButtonDefaults.textButtonColors()
-                            }
-                        ) { Text("返回") }
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Default.Menu, contentDescription = "主菜单")
                     }
                 }
             )
@@ -1438,14 +1428,8 @@ private fun MediaVideoCollectionScreen(
                     )
                 },
                 navigationIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onMenu) {
-                            Icon(Icons.Default.Menu, contentDescription = "主菜单")
-                        }
-                        TextButton(
-                            onClick = onBack,
-                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
-                        ) { Text("返回") }
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Default.Menu, contentDescription = "主菜单")
                     }
                 }
             )

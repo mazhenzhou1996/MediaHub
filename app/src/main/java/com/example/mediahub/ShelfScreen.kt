@@ -976,21 +976,39 @@ private fun MainMenuOverlay(
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 8.dp
         ) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp)) {
-                Text(
-                    "主菜单",
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.titleLarge
-                )
-                HorizontalDivider()
-                ShelfSection.entries.forEach { entry ->
-                    MenuRow(
-                        text = entry.title,
-                        selected = !showSettings && section == entry
-                    ) { onSelectSection(entry) }
+            Column(Modifier.fillMaxSize()) {
+                // 顶部标题栏和详情页保持一致：同样的蓝底、同样 64dp 的高度，位置与详情页标题栏平齐。
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .background(ShelfBarBlue)
+                        .height(64.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        "主菜单",
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleLarge
+                    )
                 }
-                HorizontalDivider()
-                MenuRow("设置", showSettings, onOpenSettings)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp)
+                ) {
+                    ShelfSection.entries.forEach { entry ->
+                        MenuRow(
+                            text = entry.title,
+                            selected = !showSettings && section == entry
+                        ) { onSelectSection(entry) }
+                    }
+                    HorizontalDivider()
+                    MenuRow("设置", showSettings, onOpenSettings)
+                }
             }
         }
     }

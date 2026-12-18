@@ -81,16 +81,8 @@ internal fun ComicCollectionScreen(
                     )
                 },
                 navigationIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onMenu) {
-                            Icon(Icons.Default.Menu, contentDescription = "主菜单")
-                        }
-                        TextButton(
-                            onClick = onBack,
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = androidx.compose.ui.graphics.Color.White
-                            )
-                        ) { Text("返回") }
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Default.Menu, contentDescription = "主菜单")
                     }
                 }
             )

@@ -46,6 +46,7 @@ import java.security.MessageDigest
 
 internal const val KEY_FOLDER_URI_VIDEO = "folder_uri_video"
 internal const val KEY_FOLDER_URI_ANIME = "folder_uri_anime"
+internal const val KEY_FOLDER_URI_TV = "folder_uri_tv"
 internal const val KEY_FOLDER_URI_NOVEL = "folder_uri_novel"
 internal const val KEY_FOLDER_URI_MUSIC = "folder_uri_music"
 internal const val KEY_FOLDER_URI_AUDIOBOOK = "folder_uri_audiobook"

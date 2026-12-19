@@ -80,10 +80,11 @@ internal val ShelfWood = Color(0xFFDDBE8E)
 private enum class ShelfSection(val title: String) {
     COMIC("漫画"),
     ANIME("动漫"),
-    VIDEO("AV"),
+    TV("电视剧"),
+    VIDEO("电影"),
     NOVEL("小说"),
-    MUSIC("音乐"),
     AUDIOBOOK("有声书"),
+    MUSIC("音乐"),
     ASMR("ASMR")
 }
 
@@ -97,6 +98,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
     var folderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI, null)?.let(Uri::parse)) }
     var videoFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_VIDEO, null)?.let(Uri::parse)) }
     var animeFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_ANIME, null)?.let(Uri::parse)) }
+    var tvFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_TV, null)?.let(Uri::parse)) }
     var novelFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_NOVEL, null)?.let(Uri::parse)) }
     var musicFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_MUSIC, null)?.let(Uri::parse)) }
     var audiobookFolderUri by remember { mutableStateOf(prefs.getString(KEY_FOLDER_URI_AUDIOBOOK, null)?.let(Uri::parse)) }
@@ -498,6 +500,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
                     comicFolderUri = folderUri,
                     videoFolderUri = videoFolderUri,
                     animeFolderUri = animeFolderUri,
+                    tvFolderUri = tvFolderUri,
                     novelFolderUri = novelFolderUri,
                     musicFolderUri = musicFolderUri,
                     audiobookFolderUri = audiobookFolderUri,
@@ -508,6 +511,9 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
                     },
                     onPickAnimeFolder = {
                         pickMediaFolder(KEY_FOLDER_URI_ANIME) { animeFolderUri = it }
+                    },
+                    onPickTvFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_TV) { tvFolderUri = it }
                     },
                     onPickNovelFolder = {
                         pickMediaFolder(KEY_FOLDER_URI_NOVEL) { novelFolderUri = it }
@@ -536,6 +542,17 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
                     cacheKey = "anime",
                     viewsPrefix = "aviews_",
                     emptyMessage = "这个文件夹第一层没有动漫文件。"
+                )
+                ShelfSection.TV -> VideoSection(
+                    folderUri = tvFolderUri,
+                    onPickFolder = {
+                        pickMediaFolder(KEY_FOLDER_URI_TV) { tvFolderUri = it }
+                    },
+                    onMenu = { menuOpen = true },
+                    kind = MediaKind.TV,
+                    cacheKey = "tv",
+                    viewsPrefix = "tviews_",
+                    emptyMessage = "这个文件夹第一层没有电视剧文件。"
                 )
                 ShelfSection.VIDEO -> VideoSection(
                     folderUri = videoFolderUri,
@@ -1043,6 +1060,7 @@ private fun ShelfSettingsContent(
     comicFolderUri: Uri?,
     videoFolderUri: Uri?,
     animeFolderUri: Uri?,
+    tvFolderUri: Uri?,
     novelFolderUri: Uri?,
     musicFolderUri: Uri?,
     audiobookFolderUri: Uri?,
@@ -1050,6 +1068,7 @@ private fun ShelfSettingsContent(
     onPickComicFolder: () -> Unit,
     onPickVideoFolder: () -> Unit,
     onPickAnimeFolder: () -> Unit,
+    onPickTvFolder: () -> Unit,
     onPickNovelFolder: () -> Unit,
     onPickMusicFolder: () -> Unit,
     onPickAudiobookFolder: () -> Unit,
@@ -1088,10 +1107,11 @@ private fun ShelfSettingsContent(
         when (module) {
             ShelfSection.COMIC -> ComicSettings(prefs)
             ShelfSection.ANIME -> VideoSettings(prefs)
+            ShelfSection.TV -> VideoSettings(prefs)
             ShelfSection.VIDEO -> VideoSettings(prefs)
             ShelfSection.NOVEL -> NovelSettings(prefs)
-            ShelfSection.MUSIC -> MusicSettings(prefs)
             ShelfSection.AUDIOBOOK -> MusicSettings(prefs)
+            ShelfSection.MUSIC -> MusicSettings(prefs)
             ShelfSection.ASMR -> MusicSettings(prefs)
             null -> GeneralSettings(
                 orientationMode = generalOrientation,
@@ -1099,6 +1119,7 @@ private fun ShelfSettingsContent(
                 comicFolderUri = comicFolderUri,
                 videoFolderUri = videoFolderUri,
                 animeFolderUri = animeFolderUri,
+                tvFolderUri = tvFolderUri,
                 novelFolderUri = novelFolderUri,
                 musicFolderUri = musicFolderUri,
                 audiobookFolderUri = audiobookFolderUri,
@@ -1106,6 +1127,7 @@ private fun ShelfSettingsContent(
                 onPickComicFolder = onPickComicFolder,
                 onPickVideoFolder = onPickVideoFolder,
                 onPickAnimeFolder = onPickAnimeFolder,
+                onPickTvFolder = onPickTvFolder,
                 onPickNovelFolder = onPickNovelFolder,
                 onPickMusicFolder = onPickMusicFolder,
                 onPickAudiobookFolder = onPickAudiobookFolder,
@@ -1122,6 +1144,7 @@ private fun GeneralSettings(
     comicFolderUri: Uri?,
     videoFolderUri: Uri?,
     animeFolderUri: Uri?,
+    tvFolderUri: Uri?,
     novelFolderUri: Uri?,
     musicFolderUri: Uri?,
     audiobookFolderUri: Uri?,
@@ -1129,6 +1152,7 @@ private fun GeneralSettings(
     onPickComicFolder: () -> Unit,
     onPickVideoFolder: () -> Unit,
     onPickAnimeFolder: () -> Unit,
+    onPickTvFolder: () -> Unit,
     onPickNovelFolder: () -> Unit,
     onPickMusicFolder: () -> Unit,
     onPickAudiobookFolder: () -> Unit,
@@ -1146,10 +1170,11 @@ private fun GeneralSettings(
         Text("媒体文件夹", style = MaterialTheme.typography.titleSmall)
         FolderDialogRow("漫画", folderLabel(comicFolderUri), onPickComicFolder)
         FolderDialogRow("动漫", folderLabel(animeFolderUri), onPickAnimeFolder)
-        FolderDialogRow("AV", folderLabel(videoFolderUri), onPickVideoFolder)
+        FolderDialogRow("电视剧", folderLabel(tvFolderUri), onPickTvFolder)
+        FolderDialogRow("电影", folderLabel(videoFolderUri), onPickVideoFolder)
         FolderDialogRow("小说", folderLabel(novelFolderUri), onPickNovelFolder)
-        FolderDialogRow("音乐", folderLabel(musicFolderUri), onPickMusicFolder)
         FolderDialogRow("有声书", folderLabel(audiobookFolderUri), onPickAudiobookFolder)
+        FolderDialogRow("音乐", folderLabel(musicFolderUri), onPickMusicFolder)
         FolderDialogRow("ASMR", folderLabel(asmrFolderUri), onPickAsmrFolder)
 
         Spacer(Modifier.height(8.dp))

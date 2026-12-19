@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 // 版本号只在这里改，应用名后缀自动跟它一致
-val appVersionName = "0.7.25"
+val appVersionName = "0.7.26"
 
 android {
     namespace = "com.example.mediahub"
@@ -13,7 +13,7 @@ android {
         applicationId = "com.example.mediahub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 65
+        versionCode = 66
         versionName = appVersionName
         // 应用名：桌面图标下直接显示 MediaHub（带版本号会被系统截断）
         resValue("string", "app_name", "MediaHub $appVersionName")

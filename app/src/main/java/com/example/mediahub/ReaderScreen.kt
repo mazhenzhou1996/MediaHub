@@ -425,7 +425,6 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     // 换到阅读画面坐标：横屏/竖屏、旋转 180° 都按阅读画面的方向算滑动。
-                    val pageWidth = if (rotateReaderContent) size.height.toFloat() else size.width.toFloat()
                     val contentH = if (rotateReaderContent) size.width.toFloat() else size.height.toFloat()
                     val rx = down.position.x - size.width / 2f
                     val ry = down.position.y - size.height / 2f
@@ -434,7 +433,6 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                     var totalDx = 0f
                     var totalDy = 0f
                     var dragging = false
-                    var startPage = pagerState.currentPage
                     val startedAtX = down.position.x
                     val startedAtY = down.position.y
                     var upX = startedAtX
@@ -456,23 +454,10 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                         ) {
                             dragging = true
                             stopPageAnimation()
-                            startPage = pagerState.currentPage
                         }
                         if (dragging) {
-                            if (change.pressed) {
-                                // 页面跟着手指走：只改图层平移，不重新排版。
-                                // along 以「下一页」为正，而图层平移要朝相反方向才能露出下一页，
-                                // 所以这里取反，保证页面始终贴着手指，不会出现反向闪一下。
-                                // 到第一页/最后一页时加阻尼，拖不远。
-                                val overStart = along < 0f && startPage <= 0
-                                val overEnd = along > 0f && startPage >= pages.lastIndex
-                                val follow = -along
-                                dragOffset = if (overStart || overEnd) {
-                                    (follow * 0.35f).coerceIn(-pageWidth, pageWidth)
-                                } else {
-                                    follow.coerceIn(-pageWidth * 1.05f, pageWidth * 1.05f)
-                                }
-                            }
+                            // 翻页效果和点击完全一致：拖动过程中不平移图层。
+                            // 半页预览会提前露出还没解码好的相邻页，看起来就是黑屏闪一下。
                             change.consume()
                         }
                         if (!change.pressed) break
@@ -483,37 +468,10 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                         val netDy = upY - startedAtY
                         val netAlong = netDx * nextX + netDy * nextY
                         val minDist = minOf(size.width, size.height) * 0.08f
-                        val dest = if (abs(netAlong) >= minDist) {
-                            (startPage + if (netAlong > 0) 1 else -1).coerceIn(0, pages.lastIndex)
-                        } else {
-                            startPage.coerceIn(0, pages.lastIndex)
-                        }
-                        // 松手后把这半页的位移补完，再切到目标页。
-                        val endOffset = when {
-                            dest == startPage -> 0f
-                            dest > startPage -> -pageWidth
-                            else -> pageWidth
-                        }
-                        dragAnimJob?.cancel()
-                        pendingTarget = dest
-                        dragAnimJob = scope.launch {
-                            try {
-                                if (dragOffset != endOffset) {
-                                    androidx.compose.animation.core.animate(
-                                        initialValue = dragOffset,
-                                        targetValue = endOffset,
-                                        animationSpec = androidx.compose.animation.core.tween(
-                                            durationMillis = 180,
-                                            easing = androidx.compose.animation.core.FastOutSlowInEasing
-                                        )
-                                    ) { value, _ -> dragOffset = value }
-                                }
-                                if (dest != startPage) pagerState.scrollToPage(dest)
-                            } finally {
-                                dragOffset = 0f
-                                dragAnimJob = null
-                                if (pendingTarget == dest) pendingTarget = -1
-                            }
+                        if (abs(netAlong) >= minDist) {
+                            // 松手后和点击翻页走同一个动画（pagerState.animateScrollToPage），
+                            // 转场、时长、跟手反馈都和点击一致。
+                            turnPage(if (netAlong > 0) 1 else -1)
                         }
                     }
                 }

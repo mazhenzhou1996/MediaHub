@@ -25,13 +25,22 @@ class ShelfHeaderScrollState {
     // 每次向下滑动列表（内容是向上滚）就自增，供“搜索框没输关键字时下滑自动收起”监听。
     var downScrollTick: Int by mutableIntStateOf(0)
         private set
+    // 节流用：下滑时每个滚动回调都改 tick 会让监听它的 effect 每帧重启一次，
+    // 快速下滑时这个开销不小，这里最多 250ms 触发一次。
+    private var lastTickUptimeMs: Long = 0L
 
     val visibleHeightPx: Float
         get() = (heightPx + offsetPx).coerceAtLeast(0f)
 
     val connection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            if (available.y < -1f) downScrollTick++
+            if (available.y < -1f) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastTickUptimeMs > 250L) {
+                    lastTickUptimeMs = now
+                    downScrollTick++
+                }
+            }
             val height = heightPx.toFloat()
             if (height <= 0f) return Offset.Zero
 

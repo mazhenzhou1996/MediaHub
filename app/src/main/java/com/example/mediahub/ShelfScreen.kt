@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
@@ -85,8 +86,7 @@ private enum class ShelfSection(val title: String) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
-    val context = LocalContext.current
+internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val prefs = remember {
         context.getSharedPreferences(PREFS_NAME, 0).also { migrateLegacyKeys(it) }
@@ -576,13 +576,18 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                 else -> Unit
             }
         } else {
+            var appBarHeightPx by remember { mutableIntStateOf(0) }
             Scaffold(
                 containerColor = ShelfWood,
                 topBar = {
                     Box(
-                        Modifier.graphicsLayer {
-                            translationY = headerScroll.offsetPx
-                        }
+                        Modifier
+                            .graphicsLayer {
+                                translationY = headerScroll.offsetPx
+                            }
+                            .onSizeChanged { size ->
+                                if (size.height > 0) appBarHeightPx = size.height
+                            }
                     ) {
                     TopAppBar(
                         title = { Text("漫画（${visibleGroups.size}）", fontWeight = FontWeight.Bold) },
@@ -656,17 +661,40 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                             WindowInsets.navigationBars.getBottom(density).toDp()
                         }
                         val fixedTopBarDp = 64.dp
+                        // 顶栏高度按实际测量值算（含状态栏），不再自己按 64dp + 状态栏估：
+                        // 估小了标签条就会压到第一排封面上。
                         var tagsHeightPx by remember { mutableIntStateOf(0) }
-                        val measuredTagsDp = with(density) { tagsHeightPx.toDp() }
-                        val headerHeightDp = statusBarDp + fixedTopBarDp + measuredTagsDp
+                        val appBarDp = if (appBarHeightPx > 0) {
+                            with(density) { appBarHeightPx.toDp() }
+                        } else {
+                            statusBarDp + fixedTopBarDp
+                        }
+                        val headerHeightDp = appBarDp + with(density) { tagsHeightPx.toDp() }
+                        // 头部高度是量出来的：第一帧只有估的高度，第二帧才是真实高度。
+                        // LazyGrid 遇到 contentPadding 变大会把当前第一个可见项钉在原地，
+                        // 结果第一排就被顶到标签条底下去了。所以高度一变、列表还在顶部时，
+                        // 把网格滚回 0 偏移，第一排正好落在头部下方。
+                        LaunchedEffect(headerHeightDp) {
+                            // 等这一帧的重排（含 LazyGrid 对 contentPadding 变化的锚定补偿）落地，
+                            // 再把顶部偏移清掉，否则第一排还会停在标签条底下。
+                            withFrameNanos { }
+                            withFrameNanos { }
+                            if (comicGridState.firstVisibleItemIndex == 0 &&
+                                comicGridState.firstVisibleItemScrollOffset != 0
+                            ) {
+                                comicGridState.scrollToItem(0, 0)
+                            }
+                            if (comicLandscapeGridState.firstVisibleItemIndex == 0 &&
+                                comicLandscapeGridState.firstVisibleItemScrollOffset != 0
+                            ) {
+                                comicLandscapeGridState.scrollToItem(0, 0)
+                            }
+                        }
                         // 头部可见高度不再在组合里读 offsetPx：那个值每滚动一像素就变，
                         // 在这里读会让整个书架（含网格和所有卡片）每帧重组，滑起来发卡。
                         // 需要跟随头部的地方统一用 layout 阶段读取的偏移，只重排、不重组。
                         SideEffect {
-                            val fixedHeaderPx = with(density) {
-                                (statusBarDp + fixedTopBarDp).roundToPx()
-                            }
-                            val totalHeaderPx = fixedHeaderPx + tagsHeightPx
+                            val totalHeaderPx = appBarHeightPx + tagsHeightPx
                             headerScroll.heightPx = totalHeaderPx
                             headerScroll.offsetPx = headerScroll.offsetPx
                                 .coerceIn(-totalHeaderPx.toFloat(), 0f)
@@ -681,7 +709,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     .graphicsLayer {
                                         translationY = headerScroll.offsetPx
                                     }
-                                    .padding(top = statusBarDp + fixedTopBarDp)
+                                    .padding(top = appBarDp)
                                     .onSizeChanged { size ->
                                         if (size.height > 0) tagsHeightPx = size.height
                                     }
@@ -825,6 +853,23 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     .nestedScroll(headerScroll.connection)
                             ) {
                                 val portrait = maxWidth < maxHeight
+                                // 向下滚时新卡片一进来就要现解封面，会顿一下；这里提前把下面十几本解好，
+                                // 让下划和上划一样顺。已经在 IO 线程、并且按 coverSemaphore 限流。
+                                val activeGridState = if (portrait) comicGridState else comicLandscapeGridState
+                                LaunchedEffect(activeGridState, visibleGroups) {
+                                    if (visibleGroups.isEmpty()) return@LaunchedEffect
+                                    snapshotFlow { activeGridState.firstVisibleItemIndex }
+                                        .collectLatest { first ->
+                                            val start = (first - 2).coerceAtLeast(0)
+                                            val end = (first + 12).coerceAtMost(visibleGroups.lastIndex)
+                                            withContext(Dispatchers.IO) {
+                                                for (index in start..end) {
+                                                    val comic = visibleGroups.getOrNull(index)?.first ?: continue
+                                                    runCatching { ensureCover(context, comic) }
+                                                }
+                                            }
+                                        }
+                                }
                                 // 封面尺寸按头部完整展开时计算；折叠时不重新缩放卡片，避免滚动中跳动。
                                 val shelfHeight = maxHeight - headerHeightDp - navBarDp
                                 val portraitColumns = 4
@@ -836,6 +881,16 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     val cellWidth = maxWidth / columns
                                     val cover = cellWidth - 16.dp
                                     val maxCover = DpSize(cover, cover / 0.72f)
+                                    val gridHeight = maxHeight + headerHeightDp
+                                    // requiredHeight 在子项超出父约束时会把内容垂直居中（把网格顶到屏幕外），
+                                    // 这里用 wrapContentHeight(Top, unbounded) 保证网格顶对齐在屏幕 y=0，
+                                    // 第一排正好落在头部下方。
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) }
+                                    ) {
                                     LazyVerticalGrid(
                                         state = comicGridState,
                                         columns = GridCells.Fixed(columns),
@@ -843,8 +898,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         // contentPadding 保持常量，滚动时不会再触发整块网格重排，滑动更顺。
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .requiredHeight(maxHeight + headerHeightDp)
-                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) },
+                                            .height(gridHeight),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                                         contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
@@ -869,6 +923,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         // 最后一行不足 5 个时，用同款木纹空格补齐，隔板连成整层。
                                         items(fillerCount) { EmptyShelfCell(maxCover) }
                                     }
+                                    }
                                 } else {
                                     // 横屏：一行 5 个；按锁定的书架高度反推封面，一屏正好两行，封面尽量放大。
                                     val columns = landscapeColumns
@@ -885,14 +940,20 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         coverH = coverW / 0.72f
                                     }
                                     val maxCover = DpSize(coverW, coverH)
+                                    val gridHeight = maxHeight + headerHeightDp
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) }
+                                    ) {
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
                                         columns = GridCells.Fixed(columns),
                                         // 横屏同理：常量内边距 + 绘制位移跟随头部折叠，滚动时不重排网格。
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .requiredHeight(maxHeight + headerHeightDp)
-                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) },
+                                            .height(gridHeight),
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                                         contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
@@ -915,6 +976,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                             }
                                         }
                                         items(fillerCount) { EmptyShelfCell(maxCover) }
+                                    }
                                     }
                                 }
                             }
@@ -1643,6 +1705,12 @@ private fun MenuRow(text: String, selected: Boolean, onClick: () -> Unit) {
         Text(text, style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
     }
 }
+
+
+
+
+
+
 
 
 

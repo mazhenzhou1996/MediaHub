@@ -56,6 +56,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -657,9 +659,9 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                         var tagsHeightPx by remember { mutableIntStateOf(0) }
                         val measuredTagsDp = with(density) { tagsHeightPx.toDp() }
                         val headerHeightDp = statusBarDp + fixedTopBarDp + measuredTagsDp
-                        val headerVisibleDp = (
-                            headerHeightDp + with(density) { headerScroll.offsetPx.toDp() }
-                        ).coerceAtLeast(0.dp)
+                        // 头部可见高度不再在组合里读 offsetPx：那个值每滚动一像素就变，
+                        // 在这里读会让整个书架（含网格和所有卡片）每帧重组，滑起来发卡。
+                        // 需要跟随头部的地方统一用 layout 阶段读取的偏移，只重排、不重组。
                         SideEffect {
                             val fixedHeaderPx = with(density) {
                                 (statusBarDp + fixedTopBarDp).roundToPx()
@@ -775,7 +777,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     .align(Alignment.TopCenter)
                                     .zIndex(3f)
                                     .fillMaxWidth()
-                                    .padding(top = headerVisibleDp)
+                                    .offset { IntOffset(0, headerScroll.visibleHeightPx.roundToInt()) }
                             ) {
                                 LinearProgressIndicator(Modifier.fillMaxWidth())
                                 Text(
@@ -796,7 +798,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .zIndex(3f)
-                                    .padding(start = 16.dp, end = 16.dp, top = headerVisibleDp + 8.dp)
+                                    .padding(start = 16.dp, end = 16.dp)
+                                    .offset {
+                                        IntOffset(
+                                            0,
+                                            headerScroll.visibleHeightPx.roundToInt() + 8.dp.roundToPx()
+                                        )
+                                    }
                             )
                         }
 
@@ -831,10 +839,15 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     LazyVerticalGrid(
                                         state = comicGridState,
                                         columns = GridCells.Fixed(columns),
-                                        modifier = Modifier.fillMaxSize(),
+                                        // 顶部留出整块头部的高度，头部折叠多少就把网格整体上移多少（只做绘制位移）。
+                                        // contentPadding 保持常量，滚动时不会再触发整块网格重排，滑动更顺。
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .requiredHeight(maxHeight + headerHeightDp)
+                                            .graphicsLayer { translationY = headerScroll.offsetPx },
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerVisibleDp, bottom = navBarDp)
+                                        contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -875,10 +888,14 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                     LazyVerticalGrid(
                                         state = comicLandscapeGridState,
                                         columns = GridCells.Fixed(columns),
-                                        modifier = Modifier.fillMaxSize(),
+                                        // 横屏同理：常量内边距 + 绘制位移跟随头部折叠，滚动时不重排网格。
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .requiredHeight(maxHeight + headerHeightDp)
+                                            .graphicsLayer { translationY = headerScroll.offsetPx },
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerVisibleDp, bottom = navBarDp)
+                                        contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
                                     ) {
                                         items(visibleGroups, key = { it.key }) { group ->
                                             if (group.isCollection) {
@@ -1625,3 +1642,4 @@ private fun MenuRow(text: String, selected: Boolean, onClick: () -> Unit) {
         Text(text, style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
     }
 }
+

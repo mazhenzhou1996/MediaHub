@@ -126,39 +126,37 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
     var coverMessage by remember { mutableStateOf<String?>(null) }
     val savedPage = remember(comic.uri) { prefs.getInt(progressKey(comic.uri), 0) }
     val pagerState = rememberPagerState(initialPage = 0) { pages.size }
-    // 正在翻往的目标页：连续快速点击/滑动时以它为基准计算下一页，
-    // 避免动画还没走完 currentPage 仍是旧值，导致翻页丢失或来回错乱。
+    // 正在翻往的目标页：连续快速点击/滑动时以它为基准累加，
+    // 翻页动画排队一段一段播完，不中途抢动画，画面不会一跳一跳。
     var pendingTarget by remember(comic.uri) { mutableIntStateOf(-1) }
-    // 当前翻页动画任务：用户重新拖动或再次翻页时先取消上一次，避免两个动画互相抢。
     var pageAnimJob by remember(comic.uri) { mutableStateOf<Job?>(null) }
-    // 拖动时的整页位移（px）。拖动只改图层平移、不驱动 Pager 滚动，
-    // 这样手指移动只触发绘制、不触发排版和重组，翻页跟手、不掉帧。
-    var dragOffset by remember(comic.uri) { mutableFloatStateOf(0f) }
-    var dragAnimJob by remember(comic.uri) { mutableStateOf<Job?>(null) }
-    fun stopDragAnimation() {
-        dragAnimJob?.cancel()
-        dragAnimJob = null
-        dragOffset = 0f
-    }
     fun stopPageAnimation() {
         pageAnimJob?.cancel()
         pageAnimJob = null
-        stopDragAnimation()
         pendingTarget = -1
     }
-    // 松手吸附/点击翻页都用这个：只保留一个翻页动画。
-    fun animateToPage(dest: Int) {
-        if (pages.isEmpty()) return
-        val target = dest.coerceIn(0, pages.lastIndex)
-        pendingTarget = -1
-        pageAnimJob?.cancel()
-        stopDragAnimation()
+    // 点击和滑动共用这一个翻页动画：时长、缓动完全一致，观感就是同一个翻页。
+    fun startPageAnimation() {
+        if (pageAnimJob?.isActive == true) return
         pageAnimJob = scope.launch {
-            try {
-                pagerState.animateScrollToPage(target)
-            } finally {
-                if (pendingTarget == target) pendingTarget = -1
+            while (true) {
+                val target = pendingTarget
+                if (target < 0) break
+                pendingTarget = -1
+                if (target == pagerState.currentPage) continue
+                runCatching {
+                    pagerState.animateScrollToPage(
+                        page = target,
+                        animationSpec = androidx.compose.animation.core.tween(
+                            durationMillis = 280,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
+                    )
+                }
             }
+            pageAnimJob = null
+            // 这段动画走完的瞬间如果又排进了新目标，接着播下一段。
+            if (pendingTarget >= 0) startPageAnimation()
         }
     }
     fun turnPage(delta: Int) {
@@ -167,15 +165,7 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
         val dest = (base + delta).coerceIn(0, pages.lastIndex)
         if (dest == base) return
         pendingTarget = dest
-        pageAnimJob?.cancel()
-        stopDragAnimation()
-        pageAnimJob = scope.launch {
-            try {
-                pagerState.animateScrollToPage(dest)
-            } finally {
-                if (pendingTarget == dest) pendingTarget = -1
-            }
-        }
+        startPageAnimation()
     }
 
     fun applyOrientation(mode: String) {
@@ -433,6 +423,10 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                     var totalDx = 0f
                     var totalDy = 0f
                     var dragging = false
+                    var turned = false
+                    // 滑动翻页的触发距离：短屏边长的 14%。
+                    // 比原来的 8% 大一档，轻微蹭一下不会误翻页，手感不会“太快”。
+                    val turnMinDist = minOf(size.width, size.height) * 0.14f
                     val startedAtX = down.position.x
                     val startedAtY = down.position.y
                     var upX = startedAtX
@@ -453,24 +447,25 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                             abs(along) > abs(across) * 1.2f
                         ) {
                             dragging = true
-                            stopPageAnimation()
                         }
                         if (dragging) {
-                            // 翻页效果和点击完全一致：拖动过程中不平移图层。
-                            // 半页预览会提前露出还没解码好的相邻页，看起来就是黑屏闪一下。
+                            // 拖动过程不平移图层：半页预览会提前露出还没解码好的相邻页（黑屏闪一下）。
+                            // 越过触发距离就当场翻页，不等松手，避免“拖了半天没反应、一松手才跳”的卡顿感。
+                            // 翻页动画和点击用的是同一个，观感一致。
+                            if (!turned && abs(along) >= turnMinDist) {
+                                turned = true
+                                turnPage(if (along > 0) 1 else -1)
+                            }
                             change.consume()
                         }
                         if (!change.pressed) break
                     }
-                    if (dragging) {
-                        // 用起止位置差（不是逐帧累加）判断方向，避免抖动导致方向误判。
+                    if (dragging && !turned) {
+                        // 慢拖时如果一帧就跨过了触发距离，松手再补判一次。
                         val netDx = upX - startedAtX
                         val netDy = upY - startedAtY
                         val netAlong = netDx * nextX + netDy * nextY
-                        val minDist = minOf(size.width, size.height) * 0.08f
-                        if (abs(netAlong) >= minDist) {
-                            // 松手后和点击翻页走同一个动画（pagerState.animateScrollToPage），
-                            // 转场、时长、跟手反馈都和点击一致。
+                        if (abs(netAlong) >= turnMinDist) {
                             turnPage(if (netAlong > 0) 1 else -1)
                         }
                     }
@@ -553,12 +548,8 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                 ) {
                     HorizontalPager(
                         state = pagerState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            // 拖动位移只作用在图层上，翻页更跟手；位移在页面坐标系里，旋转后方向自然正确。
-                            .graphicsLayer {
-                                translationX = dragOffset
-                            },
+                        modifier = Modifier.fillMaxSize(),
+                        // 相邻页多留两页在组合里，翻页动画进行时下一页已经解码好，不会翻到一半黑一下。
                         beyondViewportPageCount = 2,
                         // 拖动和点击翻页都由外层统一手势处理，Pager 自己不再接管触摸，
                         // 否则 Pager 的手势会取消我们发起的翻页动画，快速翻页时丢页或错位。

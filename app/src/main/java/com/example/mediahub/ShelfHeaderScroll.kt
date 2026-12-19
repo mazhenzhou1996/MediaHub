@@ -29,17 +29,22 @@ class ShelfHeaderScrollState {
     // 快速下滑时这个开销不小，这里最多 250ms 触发一次。
     private var lastTickUptimeMs: Long = 0L
 
+    /** 向下滑动（内容是向上滚）时通知搜索框自动收起；250ms 节流，避免每个滚动回调都触发监听。 */
+    fun bumpDownScrollTick() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastTickUptimeMs > 250L) {
+            lastTickUptimeMs = now
+            downScrollTick++
+        }
+    }
+
     val visibleHeightPx: Float
         get() = (heightPx + offsetPx).coerceAtLeast(0f)
 
     val connection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             if (available.y < -1f) {
-                val now = android.os.SystemClock.uptimeMillis()
-                if (now - lastTickUptimeMs > 250L) {
-                    lastTickUptimeMs = now
-                    downScrollTick++
-                }
+                bumpDownScrollTick()
             }
             val height = heightPx.toFloat()
             if (height <= 0f) return Offset.Zero

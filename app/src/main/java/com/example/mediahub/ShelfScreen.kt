@@ -50,6 +50,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.recyclerview.widget.RecyclerView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -124,9 +126,6 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
             }
         }
     }
-    val comicGridState = rememberLazyGridState()
-    // 横屏也改成上下滚动（6 列），不再左右翻页；位置同样提升到最外层。
-    val comicLandscapeGridState = rememberLazyGridState()
     // 用 URI 字符串保存导航状态：旋转屏幕或进程重建后能回到原来的详情/阅读页。
     var detailUri by rememberSaveable { mutableStateOf<String?>(null) }
     var readerUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -134,11 +133,13 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var sectionName by rememberSaveable { mutableStateOf(ShelfSection.COMIC.name) }
     val section = runCatching { ShelfSection.valueOf(sectionName) }.getOrDefault(ShelfSection.COMIC)
-    // 下滑翻看时顶栏和标签一起收起，把屏幕让给书架；回到顶部自动展开。
-    val landscapeNow = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
-    val activeComicGrid = if (landscapeNow) comicLandscapeGridState else comicGridState
     // 蓝栏和标签区使用同一个滚动偏移整体折叠，避免分别动画造成缝隙。
     val headerScroll = remember { ShelfHeaderScrollState() }
+    // 漫画书架改用原生 RecyclerView 自绘（参照 Perfect Viewer 的做法），控制器负责滚动联动与预取。
+    val comicShelfController = remember { ComicShelfController(context, headerScroll) }
+    DisposableEffect(comicShelfController) {
+        onDispose { comicShelfController.detach() }
+    }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var scanToken by remember { mutableStateOf(0) }
@@ -371,7 +372,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
         query = ""
         queryInput = ""
         selectedTags = setOf(tag)
-        scope.launch { runCatching { comicGridState.scrollToItem(0) } }
+        comicShelfController.scrollToTop()
     }
     // 详情页点作者：清掉标签筛选，回到书架按作者名搜索并展开搜索框。
     val jumpToAuthor: (String) -> Unit = { authorName ->
@@ -381,7 +382,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
         query = authorName
         queryInput = authorName
         comicSearchOpen = true
-        scope.launch { runCatching { activeComicGrid.scrollToItem(0) } }
+        comicShelfController.scrollToTop()
     }
     // 标签栏“重置”：清除标签筛选和关键字搜索，并收起搜索框。
     val resetComicFilters: () -> Unit = {
@@ -679,26 +680,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
                             statusBarDp + fixedTopBarDp
                         }
                         val headerHeightDp = appBarDp + with(density) { tagsHeightPx.toDp() }
-                        // 头部高度是量出来的：第一帧只有估的高度，第二帧才是真实高度。
-                        // LazyGrid 遇到 contentPadding 变大会把当前第一个可见项钉在原地，
-                        // 结果第一排就被顶到标签条底下去了。所以高度一变、列表还在顶部时，
-                        // 把网格滚回 0 偏移，第一排正好落在头部下方。
-                        LaunchedEffect(headerHeightDp) {
-                            // 等这一帧的重排（含 LazyGrid 对 contentPadding 变化的锚定补偿）落地，
-                            // 再把顶部偏移清掉，否则第一排还会停在标签条底下。
-                            withFrameNanos { }
-                            withFrameNanos { }
-                            if (comicGridState.firstVisibleItemIndex == 0 &&
-                                comicGridState.firstVisibleItemScrollOffset != 0
-                            ) {
-                                comicGridState.scrollToItem(0, 0)
-                            }
-                            if (comicLandscapeGridState.firstVisibleItemIndex == 0 &&
-                                comicLandscapeGridState.firstVisibleItemScrollOffset != 0
-                            ) {
-                                comicLandscapeGridState.scrollToItem(0, 0)
-                            }
-                        }
+                        // 头部高度按实测值计算；原生书架第一排固定从头部下方开始，不需要额外补偿滚动。
                         // 头部可见高度不再在组合里读 offsetPx：那个值每滚动一像素就变，
                         // 在这里读会让整个书架（含网格和所有卡片）每帧重组，滑起来发卡。
                         // 需要跟随头部的地方统一用 layout 阶段读取的偏移，只重排、不重组。
@@ -856,138 +838,61 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
                                 Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         } else {
-                            BoxWithConstraints(
-                                Modifier
-                                    .fillMaxSize()
-                                    .nestedScroll(headerScroll.connection)
-                            ) {
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val portrait = maxWidth < maxHeight
-                                // 向下滚时新卡片一进来就要现解封面，会顿一下；这里提前把下面十几本解好，
-                                // 让下划和上划一样顺。已经在 IO 线程、并且按 coverSemaphore 限流。
-                                val activeGridState = if (portrait) comicGridState else comicLandscapeGridState
-                                LaunchedEffect(activeGridState, visibleGroups) {
-                                    if (visibleGroups.isEmpty()) return@LaunchedEffect
-                                    snapshotFlow { activeGridState.firstVisibleItemIndex }
-                                        .collectLatest { first ->
-                                            val start = (first - 2).coerceAtLeast(0)
-                                            val end = (first + 12).coerceAtMost(visibleGroups.lastIndex)
-                                            withContext(Dispatchers.IO) {
-                                                for (index in start..end) {
-                                                    val comic = visibleGroups.getOrNull(index)?.first ?: continue
-                                                    runCatching { ensureCover(context, comic) }
-                                                }
-                                            }
+                                // 原生 RecyclerView 自绘书架：滚动、封面解码、绘制都在原生层完成，不再走 Compose 网格。
+                                val columns = if (portrait) 4 else 5
+                                val dens = LocalDensity.current
+                                val d = dens.density
+                                val widthPx = constraints.maxWidth
+                                val heightPx = constraints.maxHeight
+                                val cellWpx = (widthPx / columns).coerceAtLeast(1)
+                                val plankPx = (52f * d).roundToInt()
+                                val topGapPx = (12f * d).roundToInt()
+                                val headerPx = (appBarHeightPx + tagsHeightPx).coerceAtLeast(0)
+                                val bottomPadPx = with(dens) { navBarDp.roundToPx() }
+                                val spec = remember(columns, widthPx, heightPx, headerPx, bottomPadPx) {
+                                    val cw: Int
+                                    val ch: Int
+                                    if (portrait) {
+                                        cw = (cellWpx - (16f * d).roundToInt()).coerceAtLeast(1)
+                                        ch = (cw / 0.72f).roundToInt().coerceAtLeast(1)
+                                    } else {
+                                        val shelfHpx = (heightPx - headerPx - bottomPadPx).coerceAtLeast(1)
+                                        val rowBudget = shelfHpx / 2f
+                                        var coverH = rowBudget - plankPx - topGapPx
+                                        var coverW = coverH * 0.72f
+                                        val maxW = cellWpx - 18f * d
+                                        if (coverW > maxW) {
+                                            coverW = maxW
+                                            coverH = coverW / 0.72f
                                         }
+                                        cw = coverW.roundToInt().coerceAtLeast(1)
+                                        ch = coverH.roundToInt().coerceAtLeast(1)
+                                    }
+                                    ShelfCellSpec(cw, ch, plankPx, topGapPx, cellWpx)
                                 }
-                                // 封面尺寸按头部完整展开时计算；折叠时不重新缩放卡片，避免滚动中跳动。
-                                val shelfHeight = maxHeight - headerHeightDp - navBarDp
-                                val portraitColumns = 4
-                                val landscapeColumns = 5
-                                if (portrait) {
-                                    // 竖屏按用户要求一行 4 个；横屏保持原来的 5 列密度。
-                                    val columns = portraitColumns
-                                    val fillerCount = (columns - visibleGroups.size % columns) % columns
-                                    val cellWidth = maxWidth / columns
-                                    val cover = cellWidth - 16.dp
-                                    val maxCover = DpSize(cover, cover / 0.72f)
-                                    val gridHeight = maxHeight + headerHeightDp
-                                    // requiredHeight 在子项超出父约束时会把内容垂直居中（把网格顶到屏幕外），
-                                    // 这里用 wrapContentHeight(Top, unbounded) 保证网格顶对齐在屏幕 y=0，
-                                    // 第一排正好落在头部下方。
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .wrapContentHeight(align = Alignment.Top, unbounded = true)
-                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) }
-                                    ) {
-                                    LazyVerticalGrid(
-                                        state = comicGridState,
-                                        columns = GridCells.Fixed(columns),
-                                        // 顶部留出整块头部的高度，头部折叠多少就把网格整体上移多少（只做绘制位移）。
-                                        // contentPadding 保持常量，滚动时不会再触发整块网格重排，滑动更顺。
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(gridHeight),
-                                        verticalArrangement = Arrangement.spacedBy(0.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
-                                    ) {
-                                        items(visibleGroups, key = { it.key }) { group ->
-                                            if (group.isCollection) {
-                                                ComicGroupCard(
-                                                    group = group,
-                                                    maxCover = maxCover,
-                                                    onOpen = { collectionKey = group.key }
-                                                )
-                                            } else {
-                                                val comic = group.first
-                                                ComicCard(
-                                                    comic = comic,
-                                                    cover = thumbFile(context, comic),
-                                                    maxCover = maxCover,
-                                                    onOpen = { detailUri = comic.uri.toString() }
-                                                )
-                                            }
+                                val fillerCount = (columns - visibleGroups.size % columns) % columns
+                                AndroidView(
+                                    factory = { ctx ->
+                                        RecyclerView(ctx).also { rv ->
+                                            comicShelfController.attach(rv)
                                         }
-                                        // 最后一行不足 5 个时，用同款木纹空格补齐，隔板连成整层。
-                                        items(fillerCount) { EmptyShelfCell(maxCover) }
-                                    }
-                                    }
-                                } else {
-                                    // 横屏：一行 5 个；按锁定的书架高度反推封面，一屏正好两行，封面尽量放大。
-                                    val columns = landscapeColumns
-                                    val fillerCount = (columns - visibleGroups.size % columns) % columns
-                                    val plankH = 52.dp
-                                    val topGap = 12.dp
-                                    val rowBudget = shelfHeight / 2
-                                    var coverH = rowBudget - plankH - topGap
-                                    var coverW = coverH * 0.72f
-                                    val cellW = maxWidth / columns
-                                    val maxW = cellW - 18.dp
-                                    if (coverW > maxW) {
-                                        coverW = maxW
-                                        coverH = coverW / 0.72f
-                                    }
-                                    val maxCover = DpSize(coverW, coverH)
-                                    val gridHeight = maxHeight + headerHeightDp
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .wrapContentHeight(align = Alignment.Top, unbounded = true)
-                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) }
-                                    ) {
-                                    LazyVerticalGrid(
-                                        state = comicLandscapeGridState,
-                                        columns = GridCells.Fixed(columns),
-                                        // 横屏同理：常量内边距 + 绘制位移跟随头部折叠，滚动时不重排网格。
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(gridHeight),
-                                        verticalArrangement = Arrangement.spacedBy(0.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                        contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
-                                    ) {
-                                        items(visibleGroups, key = { it.key }) { group ->
-                                            if (group.isCollection) {
-                                                ComicGroupCard(
-                                                    group = group,
-                                                    maxCover = maxCover,
-                                                    onOpen = { collectionKey = group.key }
-                                                )
-                                            } else {
-                                                val comic = group.first
-                                                ComicCard(
-                                                    comic = comic,
-                                                    cover = thumbFile(context, comic),
-                                                    maxCover = maxCover,
-                                                    onOpen = { detailUri = comic.uri.toString() }
-                                                )
-                                            }
-                                        }
-                                        items(fillerCount) { EmptyShelfCell(maxCover) }
-                                    }
-                                    }
-                                }
+                                    },
+                                    update = { _ ->
+                                        comicShelfController.update(
+                                            groups = visibleGroups,
+                                            fillers = fillerCount,
+                                            spec = spec,
+                                            newColumns = columns,
+                                            headerPx = headerPx,
+                                            bottomPad = bottomPadPx,
+                                            onOpenComic = { c -> detailUri = c.uri.toString() },
+                                            onOpenGroup = { g -> collectionKey = g.key }
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                         }
                         // 底部系统导航预留区直接画成书架蓝，避免任何浅色底露出白边。

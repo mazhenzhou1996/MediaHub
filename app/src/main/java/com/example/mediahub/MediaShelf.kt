@@ -39,6 +39,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.verticalScroll
@@ -52,10 +53,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.recyclerview.widget.RecyclerView
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -83,7 +88,7 @@ internal enum class MediaKind(
 }
 
 // 视频/动漫时长缓存，滚动列表时避免同一文件反复探测。
-private val mediaDurationCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+internal val mediaDurationCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
 /** 视频/动漫/小说/音乐/有声书/ASMR 共用的书架页：卡片、标签栏、搜索，样式与漫画书架一致。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -209,19 +214,15 @@ internal fun MediaShelfScreen(
         return
     }
 
-    // 音乐等非木质书架没有折叠头部，直接监听网格向下滚动：未输入关键字时自动收起搜索框。
-    val musicGridState = rememberLazyGridState()
-    LaunchedEffect(searchOpen, query, woodStyle) {
-        if (woodStyle) return@LaunchedEffect
-        var lastIndex = 0
-        var lastOffset = 0
-        snapshotFlow {
-            musicGridState.firstVisibleItemIndex to musicGridState.firstVisibleItemScrollOffset
-        }.collect { (index, offset) ->
-            val scrolledDown = index > lastIndex || (index == lastIndex && offset > lastOffset)
-            lastIndex = index
-            lastOffset = offset
-            if (scrolledDown && searchOpen && query.isBlank()) {
+    // 音乐等非木质书架没有折叠头部：原生网格向下滚动时回调，未输入关键字时自动收起搜索框。
+    val downTick = remember { mutableIntStateOf(0) }
+    val textController = remember { TextMediaShelfController(shelfContext) }
+    DisposableEffect(Unit) {
+        onDispose { textController.detach() }
+    }
+    LaunchedEffect(searchOpen, query) {
+        snapshotFlow { downTick.intValue }.collect { tick ->
+            if (tick > 0 && searchOpen && query.isBlank()) {
                 searchOpen = false
                 query = ""
             }
@@ -393,87 +394,42 @@ internal fun MediaShelfScreen(
                 } else {
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                         val portrait = maxWidth < maxHeight
-                        // 视频竖屏每行 2 个、横屏每行 3 个；小说等竖屏 4 个，横屏保持原有密度。
-                        val columns = when {
-                            woodStyle -> 5
-                            kind.isVideo && portrait -> 2
-                            kind.isVideo -> 3
-                            portrait -> 4
-                            else -> 6
+                        val columns = if (portrait) 4 else 6
+                        val dens = LocalDensity.current
+                        val gapPx = with(dens) { 16.dp.roundToPx() }
+                        val sidePadPx = with(dens) { 16.dp.roundToPx() }
+                        val widthPx = constraints.maxWidth
+                        // 与 TextMediaShelfController 的布局保持一致：每格左右各分一半列间距，
+                        // 格子宽度 = (可用宽度 / 列数) - 列间距。
+                        val cellWidthPx = (((widthPx - sidePadPx * 2).coerceAtLeast(1)) / columns - gapPx)
+                            .coerceAtLeast(1)
+                        val coverHpx = (cellWidthPx / 0.72f).roundToInt().coerceAtLeast(1)
+                        val titleGapPx = with(dens) { 6.dp.roundToPx() }
+                        val titleAreaPx = with(dens) { 20.sp.roundToPx() }
+                        val spec = remember(columns, widthPx, titleGapPx, titleAreaPx) {
+                            TextCardSpec(cellWidthPx, coverHpx, titleGapPx, titleAreaPx)
                         }
-                        val gap = when {
-                            woodStyle -> 0.dp
-                            kind.isVideo -> 12.dp
-                            else -> 16.dp
-                        }
-                        val cellWidth = (maxWidth - gap * (columns - 1)) / columns
-                        val maxCover = if (woodStyle) {
-                            val topGap = 12.dp
-                            val plankH = 52.dp
-                            val coverH = if (maxWidth >= maxHeight) {
-                                ((maxHeight - topGap * 2 - plankH * 2) / 2).coerceAtLeast(72.dp)
-                            } else {
-                                cellWidth / 0.72f
-                            }
-                            val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 18.dp)
-                            DpSize(coverW, coverH)
-                        } else {
-                            DpSize(cellWidth, cellWidth / 0.72f)
-                        }
-                        if (kind.isVideo) {
-                            // 视频封面按真实比例显示，竖屏封面自然更高（约两个横屏封面高度）。
-                            LazyVerticalStaggeredGrid(
-                                columns = StaggeredGridCells.Fixed(columns),
-                                modifier = Modifier.fillMaxSize(),
-                                verticalItemSpacing = gap,
-                                horizontalArrangement = Arrangement.spacedBy(gap),
-                                contentPadding = PaddingValues(bottom = 28.dp)
-                            ) {
-                                items(orderedItems, key = { it.key }) { item ->
-                                    MediaCard(
-                                        kind = kind,
-                                        item = item,
-                                        maxCover = maxCover,
-                                        onOpen = { onOpen(item) }
-                                    )
-                                }
-                            }
-                        } else {
-                            LazyVerticalGrid(
-                                state = musicGridState,
-                                columns = GridCells.Fixed(columns),
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(if (woodStyle) 0.dp else gap),
-                                horizontalArrangement = Arrangement.spacedBy(if (woodStyle) 0.dp else gap),
-                                contentPadding = PaddingValues(
-                                    top = if (woodStyle) 0.dp else 0.dp,
-                                    bottom = if (woodStyle) 0.dp else 28.dp
+                        val coverBg = MaterialTheme.colorScheme.surfaceVariant.toArgb()
+                        val coverFg = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+                        val titleFg = MaterialTheme.colorScheme.onSurface.toArgb()
+                        AndroidView(
+                            factory = { ctx ->
+                                RecyclerView(ctx).also { rv -> textController.attach(rv) }
+                            },
+                            update = { _ ->
+                                textController.update(
+                                    items = orderedItems,
+                                    spec = spec,
+                                    newColumns = columns,
+                                    coverBg = coverBg,
+                                    coverFg = coverFg,
+                                    titleFg = titleFg,
+                                    onOpen = { item -> onOpen(item) },
+                                    onScrollDown = { downTick.intValue = downTick.intValue + 1 }
                                 )
-                            ) {
-                                items(orderedItems, key = { it.key }) { item ->
-                                    if (woodStyle) {
-                                        WoodNovelCard(
-                                            name = item.name,
-                                            maxCover = maxCover,
-                                            onClick = { onOpen(item) }
-                                        )
-                                    } else {
-                                        MediaCard(
-                                            kind = kind,
-                                            item = item,
-                                            maxCover = maxCover,
-                                            onOpen = { onOpen(item) }
-                                        )
-                                    }
-                                }
-                                if (woodStyle) {
-                                    val fillerCount = (columns - orderedItems.size % columns) % columns
-                                    items(count = fillerCount) {
-                                        EmptyShelfCell(maxCover)
-                                    }
-                                }
-                            }
-                        }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
@@ -1484,8 +1440,7 @@ private fun NovelWoodShelf(
     onRescan: () -> Unit,
     onOpen: (MediaItem) -> Unit
 ) {
-    val gridState = rememberLazyGridState()
-    val videoGridState = rememberLazyStaggeredGridState()
+    val context = LocalContext.current
     // 蓝栏和标签/搜索区共用一个滚动偏移，上滑整体隐藏、下滑整体显示。
     val headerScroll = remember { ShelfHeaderScrollState() }
     var openGroupKey by remember { mutableStateOf<String?>(null) }
@@ -1520,11 +1475,6 @@ private fun NovelWoodShelf(
     }
     val fixedTopBarDp = 64.dp
     var tagsHeightPx by remember { mutableIntStateOf(0) }
-    val tagsHeightDp = with(density) { tagsHeightPx.toDp() }
-    val headerHeightDp = statusBarDp + fixedTopBarDp + tagsHeightDp
-    val headerVisibleDp = (
-        headerHeightDp + with(density) { headerScroll.offsetPx.toDp() }
-    ).coerceAtLeast(0.dp)
     SideEffect {
         val fixedHeaderPx = with(density) {
             (statusBarDp + fixedTopBarDp).roundToPx()
@@ -1533,6 +1483,19 @@ private fun NovelWoodShelf(
         headerScroll.heightPx = totalHeaderPx
         headerScroll.offsetPx = headerScroll.offsetPx
             .coerceIn(-totalHeaderPx.toFloat(), 0f)
+    }
+
+    // 原生 RecyclerView 书架：滚动、绘制都在原生层完成，不再走 Compose 网格。
+    val videoController = remember { VideoShelfController(context, headerScroll) }
+    val novelController = remember { NovelShelfController(context, headerScroll) }
+    DisposableEffect(kind.isVideo) {
+        onDispose {
+            videoController.detach()
+            novelController.detach()
+        }
+    }
+    val nativeScrollTop: () -> Unit = {
+        if (kind.isVideo) videoController.scrollToTop() else novelController.scrollToTop()
     }
 
     Scaffold(
@@ -1581,198 +1544,217 @@ private fun NovelWoodShelf(
                 modifier = Modifier.padding(padding)
             )
         } else {
-        val shelfWoodBg = painterResource(R.drawable.shelf_wood)
-        Box(
-            Modifier
-                .fillMaxSize()
-                .then(
-                    if (kind.isVideo) {
-                        // 视频/动漫最后一行及末尾的空档也铺满木纹书架背景，不露纯色底。
-                        Modifier.drawBehind { with(shelfWoodBg) { draw(size) } }
-                    } else {
-                        Modifier.background(ShelfWood)
-                    }
-                )
-        ) {
-            if (items.isEmpty()) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(top = headerVisibleDp, bottom = navBarDp)
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        message ?: if (loading) "正在扫描${kind.title}…" else "还没有${kind.title}。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                BoxWithConstraints(
-                    Modifier
-                        .fillMaxSize()
-                        .nestedScroll(headerScroll.connection)
-                ) {
-                    val topGap = 12.dp
-                    val plankH = 52.dp
-                    val shelfHeight = maxHeight - headerHeightDp - navBarDp
-
-                    val portraitShelf = maxWidth < maxHeight
-                    if (kind.isVideo) {
-                        val columns = if (portraitShelf) 2 else 3
-
-                        LazyVerticalStaggeredGrid(
-                            state = videoGridState,
-                            columns = StaggeredGridCells.Fixed(columns),
-                            modifier = Modifier.fillMaxSize(),
-                            verticalItemSpacing = 0.dp,
-                            horizontalArrangement = Arrangement.spacedBy(0.dp),
-                            contentPadding = PaddingValues(top = headerVisibleDp, bottom = navBarDp)
-                        ) {
-                            items(videoGroups, key = { it.key }) { group ->
-                                if (group.isCollection) {
-                                    WoodVideoGroupCard(
-                                        group = group,
-                                        onClick = { openGroupKey = group.key }
-                                    )
-                                } else {
-                                    WoodVideoCard(
-                                        item = group.first,
-                                        onClick = { onOpen(group.first) }
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        val columns = if (portraitShelf) 4 else 5
-                        val fillerCount = (columns - items.size % columns) % columns
-                        val cellWidth = maxWidth / columns
-                        val coverH = if (!portraitShelf) {
-                            ((shelfHeight - topGap * 2 - plankH * 2) / 2).coerceAtLeast(72.dp)
+            val shelfWoodBg = painterResource(R.drawable.shelf_wood)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (kind.isVideo) {
+                            // 视频/动漫最后一行及末尾的空档也铺满木纹书架背景，不露纯色底。
+                            Modifier.drawBehind { with(shelfWoodBg) { draw(size) } }
                         } else {
-                            cellWidth / 0.72f
+                            Modifier.background(ShelfWood)
                         }
-                        val coverW = (coverH * 0.72f).coerceAtMost(cellWidth - 18.dp)
-                        val maxCover = DpSize(coverW, coverH)
-
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(columns),
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(0.dp),
-                            horizontalArrangement = Arrangement.spacedBy(0.dp),
-                            contentPadding = PaddingValues(top = headerVisibleDp, bottom = navBarDp)
-                        ) {
-                            items(items, key = { it.key }) { item ->
-                                WoodNovelCard(
-                                    name = item.name,
-                                    maxCover = maxCover,
-                                    onClick = { onOpen(item) }
-                                )
+                    )
+            ) {
+                if (items.isEmpty()) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(top = statusBarDp + fixedTopBarDp + with(density) { tagsHeightPx.toDp() }, bottom = navBarDp)
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            message ?: if (loading) "正在扫描${kind.title}…" else "还没有${kind.title}。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val headerPx = with(density) {
+                            (statusBarDp + fixedTopBarDp).roundToPx()
+                        } + tagsHeightPx
+                        val bottomPadPx = with(density) { navBarDp.roundToPx() }
+                        val portraitShelf = maxWidth < maxHeight
+                        val widthPx = constraints.maxWidth
+                        val heightPx = constraints.maxHeight
+                        val d = density.density
+                        if (kind.isVideo) {
+                            val columns = if (portraitShelf) 2 else 3
+                            val colW = (widthPx / columns).coerceAtLeast(1)
+                            val topGap = (12f * d).roundToInt()
+                            val plankH = (52f * d).roundToInt()
+                            val inner = (9f * d).roundToInt()
+                            val innerW = (colW - inner * 2).coerceAtLeast(1)
+                            val horizH = (innerW * 9f / 16f).roundToInt().coerceAtLeast(1)
+                            val spec = remember(columns, widthPx, heightPx, headerPx, bottomPadPx) {
+                                VideoShelfSpec(colW, topGap, plankH, inner, innerW, horizH)
                             }
-                            items(count = fillerCount) {
-                                EmptyShelfCell(maxCover)
+                            AndroidView(
+                                factory = { ctx ->
+                                    RecyclerView(ctx).also { rv -> videoController.attach(rv) }
+                                },
+                                update = { _ ->
+                                    videoController.update(
+                                        groups = videoGroups,
+                                        spec = spec,
+                                        newColumns = columns,
+                                        headerPx = headerPx,
+                                        bottomPad = bottomPadPx,
+                                        onOpenItem = { item -> onOpen(item) },
+                                        onOpenGroup = { g -> openGroupKey = g.key }
+                                    )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            val columns = if (portraitShelf) 4 else 5
+                            val cellW = (widthPx / columns).coerceAtLeast(1)
+                            val topGap = (12f * d).roundToInt()
+                            val plankH = (52f * d).roundToInt()
+                            val shelfHpx = (heightPx - headerPx - bottomPadPx).coerceAtLeast(1)
+                            val spec = remember(columns, widthPx, heightPx, headerPx, bottomPadPx) {
+                                val ch: Int = if (!portraitShelf) {
+                                    ((shelfHpx - topGap * 2 - plankH * 2) / 2)
+                                        .coerceAtLeast((72f * d).roundToInt())
+                                } else {
+                                    (cellW / 0.72f).roundToInt().coerceAtLeast(1)
+                                }
+                                val cw = (ch * 0.72f)
+                                    .coerceAtMost(cellW - (18f * d))
+                                    .roundToInt()
+                                    .coerceAtLeast(1)
+                                ShelfCellSpec(cw, ch, plankH, topGap, cellW)
                             }
+                            val fillerCount = (columns - items.size % columns) % columns
+                            AndroidView(
+                                factory = { ctx ->
+                                    RecyclerView(ctx).also { rv -> novelController.attach(rv) }
+                                },
+                                update = { _ ->
+                                    novelController.update(
+                                        items = items,
+                                        fillers = fillerCount,
+                                        spec = spec,
+                                        newColumns = columns,
+                                        headerPx = headerPx,
+                                        bottomPad = bottomPadPx,
+                                        onOpen = { item -> onOpen(item) }
+                                    )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     }
                 }
-            }
 
-            if (loading) {
+                if (loading) {
+                    Column(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .offset { IntOffset(0, headerScroll.visibleHeightPx.roundToInt()) }
+                    ) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(
+                            "正在扫描${kind.title}…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .background(Color.White.copy(alpha = 0.88f))
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
                 Column(
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(top = headerVisibleDp)
-                ) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(
-                        "正在扫描${kind.title}…",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier
-                            .background(Color.White.copy(alpha = 0.88f))
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Column(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        translationY = headerScroll.offsetPx
-                    }
-                    .padding(top = statusBarDp + fixedTopBarDp)
-                    .onSizeChanged { size ->
-                        if (size.height > 0) tagsHeightPx = size.height
-                    }
-                    .clipToBounds()
-                    .background(Color.White)
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .graphicsLayer {
+                            translationY = headerScroll.offsetPx
+                        }
+                        .padding(top = statusBarDp + fixedTopBarDp)
+                        .onSizeChanged { size ->
+                            if (size.height > 0) tagsHeightPx = size.height
+                        }
+                        .clipToBounds()
+                        .background(Color.White)
                 ) {
                     Row(
                         Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
-                            selected = selectedTags.isEmpty(),
-                            onClick = onClearTags,
-                            label = { Text(ALL_TAGS) },
-                            shape = RectangleShape
-                        )
-                        allTags.forEach { tag ->
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             FilterChip(
-                                selected = tag in selectedTags,
-                                onClick = { onToggleTag(tag) },
-                                label = { Text(tag) },
+                                selected = selectedTags.isEmpty(),
+                                onClick = {
+                                    if (selectedTags.isNotEmpty()) nativeScrollTop()
+                                    onClearTags()
+                                },
+                                label = { Text(ALL_TAGS) },
+                                shape = RectangleShape
+                            )
+                            allTags.forEach { tag ->
+                                selectedTags.let { sel ->
+                                    FilterChip(
+                                        selected = tag in sel,
+                                        onClick = {
+                                            nativeScrollTop()
+                                            onToggleTag(tag)
+                                        },
+                                        label = { Text(tag) },
+                                        shape = RectangleShape
+                                    )
+                                }
+                            }
+                            AssistChip(
+                                onClick = {
+                                    nativeScrollTop()
+                                    onReset()
+                                },
+                                label = { Text("重置") },
                                 shape = RectangleShape
                             )
                         }
-                        AssistChip(
-                            onClick = onReset,
-                            label = { Text("重置") },
-                            shape = RectangleShape
+                    }
+
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 8.dp),
+                            singleLine = true,
+                            placeholder = { Text("搜索${kind.title}、作者或标签") },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    TextButton(onClick = { onQueryChange("") }) { Text("清除") }
+                                }
+                            }
                         )
                     }
                 }
 
-                if (searchOpen) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 8.dp),
-                        singleLine = true,
-                        placeholder = { Text("搜索${kind.title}、作者或标签") },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                TextButton(onClick = { onQueryChange("") }) { Text("清除") }
-                            }
-                        }
-                    )
-                }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(navBarDp)
+                        .background(ShelfBarBlue)
+                )
             }
-
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(navBarDp)
-                    .background(ShelfBarBlue)
-            )
-        }
         }
     }
 }

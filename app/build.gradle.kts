@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 // 版本号只在这里改，应用名后缀自动跟它一致
-val appVersionName = "0.7.24"
+val appVersionName = "0.7.25"
 
 android {
     namespace = "com.example.mediahub"
@@ -13,7 +13,7 @@ android {
         applicationId = "com.example.mediahub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 64
+        versionCode = 65
         versionName = appVersionName
         // 应用名：桌面图标下直接显示 MediaHub（带版本号会被系统截断）
         resValue("string", "app_name", "MediaHub $appVersionName")
@@ -37,6 +37,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
     // LibVLC：AVI/WMV/FLV/RMVB/MKV 等系统解码器不支持的容器都能播
     implementation("org.videolan.android:libvlc-all:3.6.5")
     debugImplementation("androidx.compose.ui:ui-tooling")

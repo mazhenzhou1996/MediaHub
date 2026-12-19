@@ -461,13 +461,16 @@ internal fun ComicReaderScreen(comic: Comic, prefs: SharedPreferences, onBack: (
                         if (dragging) {
                             if (change.pressed) {
                                 // 页面跟着手指走：只改图层平移，不重新排版。
+                                // along 以「下一页」为正，而图层平移要朝相反方向才能露出下一页，
+                                // 所以这里取反，保证页面始终贴着手指，不会出现反向闪一下。
                                 // 到第一页/最后一页时加阻尼，拖不远。
-                                val overStart = along > 0f && startPage <= 0
-                                val overEnd = along < 0f && startPage >= pages.lastIndex
+                                val overStart = along < 0f && startPage <= 0
+                                val overEnd = along > 0f && startPage >= pages.lastIndex
+                                val follow = -along
                                 dragOffset = if (overStart || overEnd) {
-                                    (along * 0.35f).coerceIn(-pageWidth, pageWidth)
+                                    (follow * 0.35f).coerceIn(-pageWidth, pageWidth)
                                 } else {
-                                    along.coerceIn(-pageWidth * 1.05f, pageWidth * 1.05f)
+                                    follow.coerceIn(-pageWidth * 1.05f, pageWidth * 1.05f)
                                 }
                             }
                             change.consume()

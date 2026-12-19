@@ -1501,9 +1501,13 @@ private fun NovelWoodShelf(
     }
 
     // 点搜索后还没输入关键字就向下滑列表：自动收起搜索框。
-    LaunchedEffect(headerScroll.downScrollTick) {
-        if (headerScroll.downScrollTick > 0 && searchOpen && query.isBlank()) {
-            onToggleSearch()
+    // 用 snapshotFlow 监听而不是在组合里读状态，避免滚动时每个 tick 都重组整个书架。
+    val curSearchOpen by rememberUpdatedState(searchOpen)
+    val curQuery by rememberUpdatedState(query)
+    val curToggleSearch by rememberUpdatedState(onToggleSearch)
+    LaunchedEffect(headerScroll) {
+        snapshotFlow { headerScroll.downScrollTick }.collect { tick ->
+            if (tick > 0 && curSearchOpen && curQuery.isBlank()) curToggleSearch()
         }
     }
 

@@ -2,6 +2,7 @@ package com.example.mediahub
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -137,6 +138,84 @@ internal data class PageManifest(
 internal fun coverFile(context: Context, comic: Comic): File =
     File(File(cacheRoot(context), "covers"), "${comic.key}.img")
 
+/**
+ * 书架专用小缩略图（长边 [THUMB_MAX_SIDE] 像素的 JPEG，约几十 KB）。
+ * 书架格子只需要 ~520px 高的图，直接用原图（常见 4400×3000、7MB+）解码会拖慢滑动。
+ */
+internal fun thumbFile(context: Context, comic: Comic): File =
+    File(File(cacheRoot(context), "covers"), "${comic.key}.thumb.jpg")
+
+private const val THUMB_MAX_SIDE = 560
+private const val THUMB_QUALITY = 84
+private val thumbSemaphore = Semaphore(2)
+private val thumbLocks = Array(32) { ReentrantLock() }
+
+/**
+ * 按需生成书架缩略图；已是最新则直接返回。
+ * 返回可显示的缩略图文件；生成失败（如格式不支持）返回 null，由调用方回退到原封面。
+ * 调用方需放在 IO 线程。
+ */
+internal suspend fun ensureThumb(context: Context, comic: Comic): File? {
+    val thumb = thumbFile(context, comic)
+    val cover = coverFile(context, comic)
+    fun fresh(): Boolean = thumb.isFile && thumb.length() > 0L &&
+        (!cover.isFile || thumb.lastModified() >= cover.lastModified())
+    if (fresh()) return thumb
+    if (!(cover.isFile && cover.length() > 0L)) return null
+    val lock = thumbLocks[(thumb.absolutePath.hashCode() and Int.MAX_VALUE) % thumbLocks.size]
+    return thumbSemaphore.withPermit {
+        lock.withLock {
+            if (fresh()) return@withLock thumb
+            if (runCatching { writeThumbnail(cover, thumb) }.getOrDefault(false) && fresh()) thumb else null
+        }
+    }
+}
+
+/** 把原封面解码缩到长边 [THUMB_MAX_SIDE] 再压成 JPEG；比原图小约两个数量级，解码开销也跟着降下来。 */
+private fun writeThumbnail(src: File, dst: File): Boolean {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(src.absolutePath, bounds)
+    val w = bounds.outWidth
+    val h = bounds.outHeight
+    if (w <= 0 || h <= 0) return false
+    dst.parentFile?.mkdirs()
+    val temp = File.createTempFile("thumb-", ".tmp", dst.parentFile)
+    try {
+        val maxSide = maxOf(w, h)
+        if (maxSide <= THUMB_MAX_SIDE) {
+            // 本来就是小图，直接复制，不用重新编码。
+            src.copyTo(temp, overwrite = true)
+        } else {
+            var sample = 1
+            while (maxSide / (sample * 2) >= THUMB_MAX_SIDE) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeFile(src.absolutePath, opts) ?: return false
+            val scale = THUMB_MAX_SIDE.toFloat() / maxSide
+            val tw = (w * scale).toInt().coerceAtLeast(1)
+            val th = (h * scale).toInt().coerceAtLeast(1)
+            val scaled = if (decoded.width == tw && decoded.height == th) decoded
+            else Bitmap.createScaledBitmap(decoded, tw, th, true)
+            try {
+                temp.outputStream().use { out ->
+                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, THUMB_QUALITY, out)) {
+                        throw IOException("缩略图编码失败")
+                    }
+                }
+            } finally {
+                if (scaled !== decoded) scaled.recycle()
+                decoded.recycle()
+            }
+        }
+        publishTempFile(temp, dst)
+        return true
+    } catch (_: Exception) {
+        temp.delete()
+        return false
+    } finally {
+        if (temp.exists()) temp.delete()
+    }
+}
+
 /** 将当前阅读页设为封面（覆盖缓存封面文件）。 */
 internal fun setComicCover(context: Context, comic: Comic, page: ComicPage): Boolean {
     val source = page.file
@@ -151,6 +230,8 @@ internal fun setComicCover(context: Context, comic: Comic, page: ComicPage): Boo
             temp.copyTo(target, overwrite = true)
             temp.delete()
         }
+        // 封面换过了，旧缩略图作废，下次显示书架时按新封面重建。
+        runCatching { thumbFile(context, comic).delete() }
         true
     } catch (_: Exception) {
         temp.delete()
@@ -333,9 +414,10 @@ internal fun groupMedia(items: List<MediaItem>): List<MediaGroup> {
     }
 }
 
-/** 生成封面（缓存里已有则跳过）。直接流式读取 ZIP，不会把整本漫画复制到缓存。 */
+/** 生成封面（缓存里已有则跳过），并顺带生成书架用的小缩略图。直接流式读取 ZIP，不会把整本漫画复制到缓存。 */
 internal suspend fun ensureCover(context: Context, comic: Comic) {
     probeComic(context, comic)
+    ensureThumb(context, comic)
 }
 
 /**

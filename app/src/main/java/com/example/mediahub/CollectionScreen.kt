@@ -124,7 +124,7 @@ internal fun ComicCollectionScreen(
                 items(group.comics, key = { it.uri.toString() }) { comic ->
                     ComicCard(
                         comic = comic,
-                        cover = coverFile(context, comic),
+                        cover = thumbFile(context, comic),
                         maxCover = maxCover,
                         onOpen = { onOpenComic(comic) }
                     )

@@ -61,6 +61,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -320,10 +321,18 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
     val groups = remember(comics) { groupComics(comics) }
 
     // 点搜索后还没输入关键字就向下滑书架：自动收起搜索框。
-    LaunchedEffect(headerScroll.downScrollTick) {
-        if (headerScroll.downScrollTick > 0 && comicSearchOpen && query.isBlank() && queryInput.isBlank()) {
-            comicSearchOpen = false
-            keyboard?.hide()
+    // 不能用 LaunchedEffect(downScrollTick)：在组合里读这个状态会让整个书架每次 tick 都重组。
+    // 改用 snapshotFlow 在协程里监听，滚动时零重组。
+    val curSearchOpen by rememberUpdatedState(comicSearchOpen)
+    val curQuery by rememberUpdatedState(query)
+    val curQueryInput by rememberUpdatedState(queryInput)
+    val curKeyboard by rememberUpdatedState(keyboard)
+    LaunchedEffect(headerScroll) {
+        snapshotFlow { headerScroll.downScrollTick }.collect { tick ->
+            if (tick > 0 && curSearchOpen && curQuery.isBlank() && curQueryInput.isBlank()) {
+                comicSearchOpen = false
+                curKeyboard?.hide()
+            }
         }
     }
 
@@ -914,7 +923,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
                                                 val comic = group.first
                                                 ComicCard(
                                                     comic = comic,
-                                                    cover = coverFile(context, comic),
+                                                    cover = thumbFile(context, comic),
                                                     maxCover = maxCover,
                                                     onOpen = { detailUri = comic.uri.toString() }
                                                 )
@@ -969,7 +978,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {    val 
                                                 val comic = group.first
                                                 ComicCard(
                                                     comic = comic,
-                                                    cover = coverFile(context, comic),
+                                                    cover = thumbFile(context, comic),
                                                     maxCover = maxCover,
                                                     onOpen = { detailUri = comic.uri.toString() }
                                                 )
@@ -1436,25 +1445,40 @@ internal fun ComicCard(
 ) {
     val context = LocalContext.current
     val smallWood = painterResource(R.drawable.shelf_wood_small)
-    // 封面文件状态也在 IO 里判断，避免卡片首次组合时在主线程 stat 文件。
-    var coverReady by remember(comic.key) { mutableStateOf(false) }
+    val srcCover = remember(comic.key) { coverFile(context, comic) }
+    // 书架只显示小缩略图；缩略图还没生成好时先显示空态，不在主线程 stat 文件。
+    var coverModel by remember(comic.key) { mutableStateOf<File?>(null) }
     // 不在主线程读 .count 小文件；统一交给下面的 IO 探测，避免快速滑动时卡顿。
     var pageCount by remember(comic.key) { mutableStateOf<Int?>(null) }
 
-    // 封面按需生成：只有卡片真正显示时才读 ZIP，避免首次扫描复制整库文件。
+    // 封面与缩略图按需生成：只有卡片真正显示时才读 ZIP，避免首次扫描复制整库文件。
     LaunchedEffect(comic.key) {
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                if (!cover.isFile) ensureCover(context, comic)
+                // cover 传入的就是缩略图文件；缺失时 ensureCover 会先出原封面再压小图。
+                if (!cover.isFile || !srcCover.isFile) ensureCover(context, comic)
                 if (pageCount == null) probeComic(context, comic) else null
             }
         }
-        coverReady = cover.isFile
+        coverModel = when {
+            cover.isFile && cover.length() > 0L -> cover
+            srcCover.isFile && srcCover.length() > 0L -> srcCover
+            else -> null
+        }
         result.getOrNull()?.let { if (pageCount == null) pageCount = it }
     }
 
     val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
     val coverHeight = coverWidth / 0.72f
+    // 请求只建一次：避免每次重组都在主线程 stat 文件、重新拼缓存键。
+    val coverRequest = remember(coverModel) {
+        coverModel?.let { file ->
+            ImageRequest.Builder(context)
+                .data(file)
+                .memoryCacheKey("${file.absolutePath}:${file.lastModified()}")
+                .build()
+        }
+    }
 
     Column(
         Modifier
@@ -1479,9 +1503,9 @@ internal fun ComicCard(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (coverReady && cover.isFile) {
+            if (coverRequest != null) {
                 AsyncImage(
-                    model = cover,
+                    model = coverRequest,
                     contentDescription = comic.name,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -1538,21 +1562,27 @@ private fun ComicGroupCard(
     val context = LocalContext.current
     val smallWood = painterResource(R.drawable.shelf_wood_small)
     val members = remember(group.key) { group.comics.take(4) }
-    val files = remember(group.key) { members.map { coverFile(context, it) } }
-    var ready by remember(group.key) { mutableStateOf(files.all { it.isFile }) }
+    // 书架只显示小缩略图；缩略图缺失时回退到原封面。
+    var files by remember(group.key) { mutableStateOf<List<File>>(emptyList()) }
+    var ready by remember(group.key) { mutableStateOf(false) }
 
     LaunchedEffect(group.key) {
-        if (!ready) {
-            withContext(Dispatchers.IO) { members.forEach { runCatching { ensureCover(context, it) } } }
-            ready = true
+        val result = withContext(Dispatchers.IO) {
+            members.forEach { runCatching { ensureCover(context, it) } }
+            members.map { member ->
+                thumbFile(context, member).takeIf { it.isFile && it.length() > 0L }
+                    ?: coverFile(context, member)
+            }
         }
+        files = result
+        ready = true
     }
 
     val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
     val coverHeight = coverWidth / 0.72f
     val peek = 5.dp
     // 最多露出 3 部，主封面相应变窄，给右侧的封面边留出位置。
-    val backCount = (files.size - 1).coerceAtLeast(0)
+    val backCount = (members.size - 1).coerceAtLeast(0)
     val mainWidth = coverWidth - peek * backCount
 
     Column(
@@ -1567,15 +1597,18 @@ private fun ComicGroupCard(
             Box(Modifier.width(coverWidth).height(coverHeight).shadow(7.dp, RectangleShape)) {
                 // 从最靠右的一部画起，依次被前面的封面压住，只在右侧露出一条边。
                 for (index in backCount downTo 1) {
+                    val file = files.getOrNull(index)
                     Box(
                         Modifier
                             .width(mainWidth + peek * index)
                             .fillMaxHeight()
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                     ) {
-                        if (ready && files[index].isFile) {
+                        if (ready && file != null && file.isFile) {
                             AsyncImage(
-                                model = files[index],
+                                model = ImageRequest.Builder(context).data(file)
+                                    .memoryCacheKey("${file.absolutePath}:${file.lastModified()}")
+                                    .build(),
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop,
@@ -1597,9 +1630,12 @@ private fun ComicGroupCard(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (ready && files[0].isFile) {
+                    val main = files.getOrNull(0)
+                    if (ready && main != null && main.isFile) {
                         AsyncImage(
-                            model = files[0],
+                            model = ImageRequest.Builder(context).data(main)
+                                .memoryCacheKey("${main.absolutePath}:${main.lastModified()}")
+                                .build(),
                             contentDescription = group.name,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop

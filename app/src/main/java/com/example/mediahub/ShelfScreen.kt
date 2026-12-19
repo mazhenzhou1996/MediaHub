@@ -844,7 +844,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .requiredHeight(maxHeight + headerHeightDp)
-                                            .graphicsLayer { translationY = headerScroll.offsetPx },
+                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) },
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                                         contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
@@ -892,7 +892,7 @@ internal fun ComicShelfApp(openFolderPicker: ((Uri?) -> Unit) -> Unit) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .requiredHeight(maxHeight + headerHeightDp)
-                                            .graphicsLayer { translationY = headerScroll.offsetPx },
+                                            .offset { IntOffset(0, headerScroll.offsetPx.roundToInt()) },
                                         verticalArrangement = Arrangement.spacedBy(0.dp),
                                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                                         contentPadding = PaddingValues(top = headerHeightDp, bottom = navBarDp)
@@ -1346,13 +1346,14 @@ private fun SettingsOption(label: String, selected: Boolean, onClick: () -> Unit
  */
 @Composable
 internal fun EmptyShelfCell(maxCover: DpSize) {
-    val cardWood = painterResource(R.drawable.shelf_wood)
+    // 用小尺寸木纹贴图做卡片背板：原图 2560px 缩到一格里做采样太重，滑动会发卡。
+    val smallWood = painterResource(R.drawable.shelf_wood_small)
     val coverWidth = minOf(maxCover.width, maxCover.height * 0.72f)
     val coverHeight = coverWidth / 0.72f
     Column(
         Modifier
             .fillMaxWidth()
-            .drawBehind { with(cardWood) { draw(size) } }
+            .drawBehind { with(smallWood) { draw(size) } }
             .padding(top = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1372,7 +1373,7 @@ internal fun ComicCard(
     onOpen: () -> Unit
 ) {
     val context = LocalContext.current
-    val cardWood = painterResource(R.drawable.shelf_wood)
+    val smallWood = painterResource(R.drawable.shelf_wood_small)
     // 封面文件状态也在 IO 里判断，避免卡片首次组合时在主线程 stat 文件。
     var coverReady by remember(comic.key) { mutableStateOf(false) }
     // 不在主线程读 .count 小文件；统一交给下面的 IO 探测，避免快速滑动时卡顿。
@@ -1398,7 +1399,7 @@ internal fun ComicCard(
             .fillMaxWidth()
             .clickable(onClick = onOpen)
             // 背板木纹画在卡片自身上，随网格一起滚动，而不是固定在屏幕上。
-            .drawBehind { with(cardWood) { draw(size) } }
+            .drawBehind { with(smallWood) { draw(size) } }
             .padding(top = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1473,7 +1474,7 @@ private fun ComicGroupCard(
     onOpen: () -> Unit
 ) {
     val context = LocalContext.current
-    val cardWood = painterResource(R.drawable.shelf_wood)
+    val smallWood = painterResource(R.drawable.shelf_wood_small)
     val members = remember(group.key) { group.comics.take(4) }
     val files = remember(group.key) { members.map { coverFile(context, it) } }
     var ready by remember(group.key) { mutableStateOf(files.all { it.isFile }) }
@@ -1497,7 +1498,7 @@ private fun ComicGroupCard(
             .fillMaxWidth()
             .clickable(onClick = onOpen)
             // 背板木纹画在卡片自身上，随网格一起滚动，而不是固定在屏幕上。
-            .drawBehind { with(cardWood) { draw(size) } }
+            .drawBehind { with(smallWood) { draw(size) } }
             .padding(top = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1589,7 +1590,7 @@ internal fun ShelfPlank(
     modifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
-    val texture = painterResource(R.drawable.shelf_wood)
+    val texture = painterResource(R.drawable.shelf_wood_small)
     Box(modifier.drawBehind { drawPlankEdges() }, contentAlignment = Alignment.Center) {
         Image(
             painter = texture,
@@ -1642,4 +1643,8 @@ private fun MenuRow(text: String, selected: Boolean, onClick: () -> Unit) {
         Text(text, style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
     }
 }
+
+
+
+
 
